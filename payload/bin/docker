@@ -1,0 +1,334 @@
+#!/usr/bin/python3
+"""`docker` for machines without Docker (Colab has none). offload puts it first on PATH.
+
+Serves postgres (pg_partman included) and redis images as native services: Postgres at the major
+version of the image tag, Redis from apt, on the requested host ports, honoring POSTGRES_*
+variables, `command` args and /docker-entrypoint-initdb.d scripts (on an empty data dir only).
+Packages install on first use and stay while the machine lives. Data lives in /dev/shm.
+
+  docker compose [-f file] [-p project] up|down [-v]|exec [-T] <svc> <cmd>
+  docker run -d --name N [-e K=V] [-p [ip:]h:c] [-v src:dst] [--label k=v] IMG [cmd]
+  docker exec [-i] N <cmd>     runs cmd here, with the service's PGHOST/PGPORT/PGUSER
+  docker rm -f N | ps -aq [--filter label=k=v] | inspect -f '{{...}}' N | logs N | info
+
+`down` without -v keeps the data (named volume), except with tmpfs; `rm -f` deletes it.
+Anything else fails with a clear message.
+"""
+import fcntl, glob, json, os, re, shutil, subprocess, sys, time
+import yaml
+
+ROOT = "/dev/shm/offload-svc"
+CONTAINERS = f"{ROOT}/containers"
+
+
+def die(msg):
+    sys.exit(f"offload docker: {msg}")
+
+
+def sh(*cmd, user=None, **kw):
+    if user:
+        cmd = ("runuser", "-u", user, "--", *cmd)
+    subprocess.run(cmd, check=True, **kw)
+
+
+def apt(*pkgs):
+    env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    q = dict(env=env, stdout=subprocess.DEVNULL)
+    print(f"offload docker: installing {' '.join(pkgs)} (first use only)", file=sys.stderr)
+    if any(p.startswith("postgresql-") for p in pkgs) and not os.path.exists("/etc/apt/sources.list.d/pgdg.list"):
+        key = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
+        os.makedirs(os.path.dirname(key), exist_ok=True)
+        sh("curl", "-fsSL", "-o", key, "https://www.postgresql.org/media/keys/ACCC4CF8.asc")
+        codename = re.search(r"VERSION_CODENAME=(\w+)", open("/etc/os-release").read())[1]
+        with open("/etc/apt/sources.list.d/pgdg.list", "w") as f:
+            f.write(f"deb [signed-by={key}] https://apt.postgresql.org/pub/repos/apt {codename}-pgdg main\n")
+    sh("apt-get", "update", "-qq", **q)
+    sh("apt-get", "install", "-y", "-qq", "--no-install-recommends", *pkgs, **q)
+
+
+def host_port(svc, inner):
+    for p in svc.get("ports", []):
+        parts = str(p).split(":")
+        if parts[-1] == str(inner):
+            return int(parts[-2])
+    return inner
+
+
+def args(svc, prog):
+    cmd = svc.get("command") or []
+    cmd = cmd.split() if isinstance(cmd, str) else [str(c) for c in cmd]
+    return cmd[1:] if cmd[:1] == [prog] else cmd
+
+
+def env(svc):
+    e = svc.get("environment") or {}
+    if isinstance(e, list):
+        e = dict(x.split("=", 1) for x in e)
+    return {k: str(v) for k, v in e.items()}
+
+
+def pg_major(svc):
+    return (re.search(r":(\d+)", svc["image"]) or die(f"image {svc['image']} has no version in its tag"))[1]
+
+
+def postgres_up(name, svc, data, base):
+    major = pg_major(svc)
+    bindir = f"/usr/lib/postgresql/{major}/bin"
+    if not os.path.isdir(bindir):
+        apt(f"postgresql-{major}")
+    if "partman" in svc["image"] and not os.path.exists(f"/usr/share/postgresql/{major}/extension/pg_partman.control"):
+        apt(f"postgresql-{major}-partman")
+    port = host_port(svc, 5432)
+    if subprocess.run([f"{bindir}/pg_isready", "-q", "-h", "127.0.0.1", "-p", str(port)]).returncode == 0:
+        return
+    e = env(svc)
+    user, db = e.get("POSTGRES_USER", "postgres"), e.get("POSTGRES_DB") or e.get("POSTGRES_USER", "postgres")
+    fresh = not os.path.exists(f"{data}/PG_VERSION")
+    if fresh:
+        shutil.rmtree(data, ignore_errors=True)
+        os.makedirs(data)
+        shutil.chown(data, "postgres", "postgres")
+        sh(f"{bindir}/initdb", "-D", data, "-U", user, "--auth=trust", "-E", "UTF8", user="postgres", stdout=subprocess.DEVNULL)
+    opts = " ".join([f"-p {port}", "-k /tmp", "-c listen_addresses=localhost", *args(svc, "postgres")])
+    sh(f"{bindir}/pg_ctl", "-D", data, "-l", f"{data}/server.log", "-o", opts, "-w", "start", user="postgres", stdout=subprocess.DEVNULL)
+    if not fresh:
+        return
+    psql = [f"{bindir}/psql", "-q", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(port), "-U", user]
+    if db != "postgres":  # like the entrypoint: create POSTGRES_DB
+        sh(*psql, "-d", "postgres", "-c", f'CREATE DATABASE "{db}"')
+    for vol in svc.get("volumes", []):
+        src, _, dst = str(vol).partition(":")
+        if not dst.startswith("/docker-entrypoint-initdb.d"):
+            continue
+        src = os.path.join(base, src)
+        for f in [src] if os.path.isfile(src) else sorted(glob.glob(f"{src}/*")):
+            if f.endswith(".sql"):
+                sh(*psql, "-d", db, "-f", f, stdout=subprocess.DEVNULL)
+            elif f.endswith(".sh"):
+                sh("bash", f, env={**os.environ, **e, "PGHOST": "127.0.0.1", "PGPORT": str(port), "PGUSER": user, "PGDATABASE": db})
+
+
+def postgres_down(svc, data):
+    if os.path.exists(f"{data}/postmaster.pid"):
+        major = open(f"{data}/PG_VERSION").read().strip()
+        sh(f"/usr/lib/postgresql/{major}/bin/pg_ctl", "-D", data, "-m", "immediate", "stop", user="postgres", stdout=subprocess.DEVNULL)
+
+
+def redis_up(name, svc, data, base):
+    if not shutil.which("redis-server"):
+        apt("redis-server")
+        subprocess.run(["redis-cli", "shutdown", "nosave"], stderr=subprocess.DEVNULL)  # the package starts one on 6379
+    port = host_port(svc, 6379)
+    if subprocess.run(["redis-cli", "-p", str(port), "ping"], capture_output=True).returncode == 0:
+        return
+    os.makedirs(data, exist_ok=True)
+    sh("redis-server", *args(svc, "redis-server"), "--port", str(port), "--bind", "127.0.0.1",
+       "--dir", data, "--daemonize", "yes", "--pidfile", f"{data}/pid", "--logfile", f"{data}/server.log")
+    for _ in range(50):
+        if subprocess.run(["redis-cli", "-p", str(port), "ping"], capture_output=True).returncode == 0:
+            return
+        time.sleep(0.1)
+    die(f"{name}: redis did not answer on {port}")
+
+
+def redis_down(svc, data):
+    subprocess.run(["redis-cli", "-p", str(host_port(svc, 6379)), "shutdown", "nosave"], capture_output=True)
+
+
+KINDS = {"postgres": (postgres_up, postgres_down), "redis": (redis_up, redis_down)}
+
+
+def kind_of(name, svc):
+    return next((k for k in KINDS if k in svc.get("image", "")), None) or die(f"{name}: image {svc.get('image')} is neither postgres nor redis")
+
+
+def port_of(kind, svc):
+    return host_port(svc, 5432 if kind == "postgres" else 6379)
+
+
+def exec_in(kind, svc, cmd):
+    """Run cmd here, pointed at the service."""
+    if kind == "postgres":
+        e = env(svc)
+        extra = {"PATH": f"/usr/lib/postgresql/{pg_major(svc)}/bin:{os.environ['PATH']}", "PGHOST": "127.0.0.1",
+                 "PGPORT": str(port_of(kind, svc)), "PGUSER": e.get("POSTGRES_USER", "postgres")}
+        # `psql -h 127.0.0.1` without -p, as inside the container: the port comes from PGPORT.
+        sys.exit(subprocess.run(cmd, env={**os.environ, **extra}).returncode)
+    if cmd[:1] == ["redis-cli"]:
+        cmd = ["redis-cli", "-p", str(port_of(kind, svc)), *cmd[1:]]
+    sys.exit(subprocess.run(cmd).returncode)
+
+
+def locked(project):
+    os.makedirs(CONTAINERS, exist_ok=True)
+    lock = open(f"{ROOT}/{project}.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+# --- compose -------------------------------------------------------------------
+
+def compose(argv):
+    files, project, rest, i = [], None, [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-f", "--file"):
+            files.append(argv[i + 1]); i += 2
+        elif a in ("-p", "--project-name"):
+            project = argv[i + 1]; i += 2
+        else:
+            rest = argv[i:]; break
+    if not files:
+        files = [next((f for f in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml") if os.path.exists(f)), None)
+                 or die("no compose file in this folder")]
+    action = rest[0] if rest else die("missing up|down|exec")
+    if action not in ("up", "down", "exec"):
+        die(f"'compose {action}' is not supported; only up, down and exec")
+    services, name = {}, None
+    for f in files:
+        doc = yaml.safe_load(open(f))
+        services.update(doc.get("services", {}))
+        name = name or doc.get("name")
+    base = os.path.dirname(os.path.abspath(files[0]))
+    project = project or name or os.path.basename(base)
+
+    def svc_of(svc_name):
+        return services.get(svc_name) or die(f"service {svc_name} is not in the compose file")
+
+    if action == "exec":
+        opts = rest[1:]
+        while opts and opts[0].startswith("-"):
+            opts = opts[2:] if opts[0] in ("-e", "--env", "-u", "--user", "-w", "--workdir") else opts[1:]
+        svc = svc_of(opts[0])
+        exec_in(kind_of(opts[0], svc), svc, opts[1:])
+    wanted = [s for s in rest[1:] if not s.startswith("-")] or list(services)
+    wipe = "-v" in rest or "--volumes" in rest
+    with locked(project):
+        for svc_name in wanted:
+            svc = svc_of(svc_name)
+            kind = kind_of(svc_name, svc)
+            data = f"{ROOT}/{project}-{svc_name}"
+            up, down = KINDS[kind]
+            if action == "up":
+                up(svc_name, svc, data, base)
+                print(f"offload docker: {project}-{svc_name} ({kind}) on port {port_of(kind, svc)}", file=sys.stderr)
+            else:
+                down(svc, data)
+                if wipe or svc.get("tmpfs"):
+                    shutil.rmtree(data, ignore_errors=True)
+
+
+# --- standalone containers (docker run/exec/rm/ps/inspect/logs) ----------------------
+
+def load(name):
+    try:
+        return json.load(open(f"{CONTAINERS}/{name}.json"))
+    except FileNotFoundError:
+        return None
+
+
+def run(argv):
+    svc = {"environment": {}, "ports": [], "volumes": [], "labels": {}}
+    name, i = None, 0
+    flag_with_value = {"-e", "--env", "-p", "--publish", "-v", "--volume", "--name", "--label", "-l", "--tmpfs",
+                       "--user", "-u", "--memory", "--memory-swap", "--network", "--entrypoint", "-w", "--workdir",
+                       "--health-cmd", "--health-interval", "--health-start-period", "--health-retries", "--shm-size"}
+    while i < len(argv) and argv[i].startswith("-"):
+        a, v = argv[i], argv[i + 1] if i + 1 < len(argv) else None
+        if "=" in a and a.startswith("--"):
+            a, v = a.split("=", 1); i -= 1
+        if a in ("-e", "--env"):
+            k, _, val = v.partition("="); svc["environment"][k] = val
+        elif a in ("-p", "--publish"):
+            svc["ports"].append(v)
+        elif a in ("-v", "--volume"):
+            svc["volumes"].append(v)
+        elif a == "--name":
+            name = v
+        elif a in ("--label", "-l"):
+            k, _, val = v.partition("="); svc["labels"][k] = val
+        elif a == "--tmpfs":
+            svc["tmpfs"] = [v]
+        i += 2 if a in flag_with_value else 1
+    if i >= len(argv):
+        die("docker run without an image")
+    svc["image"], svc["command"] = argv[i], argv[i + 1:]
+    name = name or f"c{os.getpid()}"
+    kind = kind_of(name, svc)
+    with locked(f"c-{name}"):
+        if load(name):
+            die(f"container {name} already exists")
+        json.dump(svc, open(f"{CONTAINERS}/{name}.json", "w"))
+        try:
+            KINDS[kind][0](name, svc, f"{ROOT}/c-{name}", "/")
+        except BaseException:
+            rm([name], lock=False)
+            raise
+    print(name)
+
+
+def need(name):
+    return load(name) or die(f"No such container: {name}")
+
+
+def rm(names, lock=True):
+    for name in names:
+        svc = load(name)
+        if not svc:
+            continue
+        with locked(f"c-{name}") if lock else open(os.devnull):
+            KINDS[kind_of(name, svc)][1](svc, f"{ROOT}/c-{name}")
+            shutil.rmtree(f"{ROOT}/c-{name}", ignore_errors=True)
+            os.remove(f"{CONTAINERS}/{name}.json")
+
+
+def ps(argv):
+    # Only `--filter label=k` and `--filter label=k=v`; prints names (they double as ids).
+    wanted = [argv[i + 1].removeprefix("label=").partition("=") for i, a in enumerate(argv) if a in ("--filter", "-f")]
+    for f in sorted(glob.glob(f"{CONTAINERS}/*.json")):
+        labels = json.load(open(f)).get("labels", {})
+        if all(k in labels and (not eq or labels[k] == v) for k, eq, v in wanted):
+            print(os.path.basename(f)[:-5])
+
+
+def inspect(argv):
+    fmt = next((argv[i + 1] for i, a in enumerate(argv) if a in ("-f", "--format")), None)
+    name = argv[-1]
+    svc = need(name)
+    if not fmt:
+        print(json.dumps([svc])); return
+    out = fmt.replace("{{.State.Running}}", "true").replace("{{.Name}}", f"/{name}")
+    out = re.sub(r'\{\{index \.Config\.Labels "([^"]+)"\}\}', lambda m: svc.get("labels", {}).get(m[1], ""), out)
+    if "{{" in out:
+        die(f"inspect: unsupported format: {fmt}")
+    print(out)
+
+
+def main(argv):
+    cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if cmd == "compose":
+        compose(rest)
+    elif cmd == "run":
+        run(rest)
+    elif cmd == "exec":
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in ("-e", "--env", "-u", "--user", "-w", "--workdir") else rest[1:]
+        svc = need(rest[0])
+        exec_in(kind_of(rest[0], svc), svc, rest[1:])
+    elif cmd == "rm":
+        rm([a for a in rest if not a.startswith("-")])
+    elif cmd == "ps":
+        ps(rest)
+    elif cmd == "inspect":
+        inspect(rest)
+    elif cmd == "logs":
+        svc = need(rest[-1])
+        sys.stdout.write(open(f"{ROOT}/c-{rest[-1]}/server.log").read())
+    elif cmd == "info":
+        print("offload docker: native services (postgres/redis), not real Docker")
+    else:
+        die(f"no Docker on this machine; 'docker {' '.join(argv)}' is not supported (see the top of {__file__})")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

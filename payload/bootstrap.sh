@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Runs on the machine before every command. offload syncs it to <workspace>/.offload/ and calls
+#   env OFFLOAD_JOB=... OFFLOAD_ROOT=... [OFFLOAD_SUBDIR OFFLOAD_NODE OFFLOAD_PM OFFLOAD_GIT
+#       OFFLOAD_INSTALL_DIR OFFLOAD_INSTALL OFFLOAD_FINGERPRINT] bash bootstrap.sh CMD...
+# Setup output goes to stderr, so stdout carries only the command's own output.
+set -euo pipefail
+
+# The process group, so offload can stop the command if it is interrupted on the laptop.
+mkdir -p /tmp/offload-jobs && ps -o pgid= $$ | tr -d ' ' >"/tmp/offload-jobs/$OFFLOAD_JOB"
+
+# Same Node as the laptop.
+if [ -n "${OFFLOAD_NODE:-}" ]; then
+  nd=/opt/node-$OFFLOAD_NODE-linux-x64
+  if [ ! -d "$nd" ]; then
+    echo "offload: installing node $OFFLOAD_NODE" >&2
+    curl -fsSL "https://nodejs.org/dist/$OFFLOAD_NODE/node-$OFFLOAD_NODE-linux-x64.tar.xz" | tar -xJ -C /opt
+  fi
+  export PATH=$nd/bin:$PATH
+fi
+export PATH=$OFFLOAD_ROOT/.offload/bin:$PATH
+
+if [ -n "${OFFLOAD_GIT:-}" ]; then
+  git config --global safe.directory '*' # rsync keeps the laptop's file owner
+  grep -qx .offload "$OFFLOAD_ROOT/.git/info/exclude" 2>/dev/null || echo .offload >>"$OFFLOAD_ROOT/.git/info/exclude"
+fi
+
+# Install dependencies when the lockfile, the install command or a tool version changed.
+if [ -n "${OFFLOAD_INSTALL:-}" ]; then
+  state=${XDG_CACHE_HOME:-$HOME/.cache}/offload/$(basename "$OFFLOAD_ROOT")-${OFFLOAD_INSTALL_DIR//\//_}
+  want="$OFFLOAD_FINGERPRINT ${OFFLOAD_PM:-} ${OFFLOAD_NODE:-}"
+  if [ "$(cat "$state" 2>/dev/null)" != "$want" ]; then
+    cd "$OFFLOAD_ROOT/$OFFLOAD_INSTALL_DIR"
+    if [ -n "${OFFLOAD_PM:-}" ] && [ "$(${OFFLOAD_PM%@*} -v 2>/dev/null)" != "${OFFLOAD_PM#*@}" ]; then
+      npm i -g -s "$OFFLOAD_PM" >&2
+    fi
+    echo "offload: installing dependencies: $OFFLOAD_INSTALL" >&2
+    bash -c "$OFFLOAD_INSTALL" >&2
+    mkdir -p "${state%/*}" && echo "$want" >"$state"
+  fi
+  venv=$OFFLOAD_ROOT/$OFFLOAD_INSTALL_DIR/.venv/bin
+  [ ! -d "$venv" ] || export PATH=$venv:$PATH
+fi
+
+cd "$OFFLOAD_ROOT/${OFFLOAD_SUBDIR:-}"
+exec "$@"
