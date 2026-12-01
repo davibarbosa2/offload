@@ -19,8 +19,16 @@ flock 8
 if [ -n "${OFFLOAD_NODE:-}" ]; then
   nd=/opt/node-$OFFLOAD_NODE-linux-x64
   if [ ! -d "$nd" ]; then
+    # Checked against nodejs.org's SHASUMS256 and moved into place only when complete, so an
+    # interrupted download never leaves a half-extracted Node that looks installed.
     echo "offload: installing node $OFFLOAD_NODE" >&2
-    curl -fsSL "https://nodejs.org/dist/$OFFLOAD_NODE/node-$OFFLOAD_NODE-linux-x64.tar.xz" | tar -xJ -C /opt
+    tmp=$(mktemp -d /opt/.node-XXXXXX)
+    tarball=node-$OFFLOAD_NODE-linux-x64.tar.xz
+    curl -fsSL -o "$tmp/$tarball" "https://nodejs.org/dist/$OFFLOAD_NODE/$tarball"
+    curl -fsSL "https://nodejs.org/dist/$OFFLOAD_NODE/SHASUMS256.txt" | grep " $tarball\$" | (cd "$tmp" && sha256sum -c --status)
+    tar -xJf "$tmp/$tarball" -C "$tmp"
+    mv "$tmp/node-$OFFLOAD_NODE-linux-x64" "$nd"
+    rm -rf "$tmp"
   fi
   export PATH=$nd/bin:$PATH
 fi
