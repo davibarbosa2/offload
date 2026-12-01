@@ -90,12 +90,16 @@ func TestNoLockfileNoInstall(t *testing.T) {
 	}
 }
 
-func TestOutsideGitTheCwdIsTheRoot(t *testing.T) {
-	dir := t.TempDir()
-	ws := at(t, dir)
-	real, _ := filepath.EvalSymlinks(dir)
+func TestRefusesOutsideGit(t *testing.T) {
+	if _, err := At(t.TempDir()); err == nil || !strings.Contains(err.Error(), "not inside a git work tree") {
+		t.Fatalf("err = %v", err)
+	}
+}
 
-	if ws.Root != real || !strings.HasPrefix(ws.ID, filepath.Base(dir)+"-") {
-		t.Fatalf("root=%q id=%q", ws.Root, ws.ID)
+func TestRefusesHomeDirectoryRepo(t *testing.T) {
+	home := repo(t)
+	t.Setenv("HOME", home)
+	if _, err := At(home); err == nil || !strings.Contains(err.Error(), "whole home directory") {
+		t.Fatalf("err = %v", err)
 	}
 }
