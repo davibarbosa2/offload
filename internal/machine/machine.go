@@ -1,0 +1,231 @@
+// Package machine reaches a named machine from a backend over one shared SSH connection.
+//
+// The connection is an OpenSSH ControlMaster. ControlPersist closes it after Idle with no command
+// running, and the backend then releases the machine. So a machine lives exactly as long as
+// something uses it, with no timer or daemon.
+package machine
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/davibarbosa2/offload/internal/backend"
+	"github.com/davibarbosa2/offload/internal/ui"
+)
+
+type Machine struct {
+	Backend backend.Backend
+	Name    string
+	Spec    string
+	Idle    time.Duration // without a running command, then the machine is released
+}
+
+// StateDir holds the control sockets and locks.
+func StateDir() string {
+	if d := os.Getenv("XDG_CACHE_HOME"); d != "" {
+		return filepath.Join(d, "offload")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cache", "offload")
+}
+
+func (m Machine) base() string { return filepath.Join(StateDir(), m.Backend.Name()+"-"+m.Name) }
+
+// SSH is the ssh command line (without destination) that goes through the shared connection.
+func (m Machine) SSH() ([]string, error) {
+	opts, err := m.Backend.SSHOptions(m.Name, m.Spec)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat([]string{"ssh"}, opts, []string{
+		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+		"-o", "ServerAliveInterval=30", "-o", "ControlMaster=auto",
+		"-o", "ControlPath=" + m.base() + ".sock",
+		"-o", fmt.Sprintf("ControlPersist=%ds", int(m.Idle.Seconds())),
+	}), nil
+}
+
+func (m Machine) Destination() string { return m.Backend.Destination(m.Name) }
+
+func (m Machine) ssh(args ...string) *exec.Cmd {
+	base, _ := m.SSH() // callers reach here only after Connect validated the options
+	full := slices.Concat(base, args)
+	return exec.Command(full[0], full[1:]...)
+}
+
+func (m Machine) Connected() bool {
+	return m.ssh("-O", "check", m.Destination()).Run() == nil
+}
+
+// Connect opens the connection, starting the machine if needed, and returns the machine actually
+// used: with every slot taken, it falls back to a running machine rather than failing.
+func (m Machine) Connect() (Machine, error) {
+	if _, err := m.SSH(); err != nil {
+		return m, err
+	}
+	if m.Connected() {
+		return m, nil
+	}
+	unlock, err := m.lock()
+	if err != nil {
+		return m, err
+	}
+	defer unlock()
+	if m.Connected() {
+		return m, nil
+	}
+	running, err := m.Backend.Running()
+	if err != nil {
+		return m, err
+	}
+	if !slices.Contains(running, m.Name) {
+		if limit := m.Backend.MaxMachines(); len(running) >= limit {
+			sort.Strings(running)
+			other := running[0]
+			if slices.Contains(running, "default") {
+				other = "default"
+			}
+			ui.Log("all %d %s machines are running; using '%s'", limit, m.Backend.Name(), other)
+			unlock()
+			m.Name = other
+			return m.Connect()
+		}
+		if err := m.Backend.Create(m.Name, m.Spec); err != nil {
+			return m, err
+		}
+	}
+	master := m.ssh("-fN", m.Destination())
+	master.Stderr = os.Stderr
+	if err := master.Run(); err != nil {
+		return m, ui.Failf("could not connect to '%s' (%s)", m.Name, m.Backend.Name())
+	}
+	return m, nil
+}
+
+// Run runs a command line on the machine with stdio attached and returns its exit code. If offload
+// is interrupted or killed, the remote command's process group is killed too, rather than left
+// running orphaned. The remote side must record its process group in /tmp/offload-jobs/$OFFLOAD_JOB.
+func (m Machine) Run(env map[string]string, command []string) (int, error) {
+	id := make([]byte, 6)
+	_, _ = rand.Read(id)
+	job := hex.EncodeToString(id)
+	words := []string{"env", "OFFLOAD_JOB=" + job}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		words = append(words, k+"="+env[k])
+	}
+	words = append(words, command...)
+	args := []string{}
+	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+		args = append(args, "-t")
+	}
+	cmd := m.ssh(append(args, m.Destination(), Quote(words))...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	if err := cmd.Start(); err != nil {
+		return 0, err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode(), nil
+		}
+		return 0, err
+	case sig := <-signals:
+		kill := fmt.Sprintf("pgid=$(cat /tmp/offload-jobs/%s 2>/dev/null) && kill -TERM -- -$pgid", job)
+		_ = m.ssh(m.Destination(), kill).Run()
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		<-exited
+		return 128 + int(sig.(syscall.Signal)), nil
+	}
+}
+
+// Rsync runs rsync with the shared connection as its transport.
+func (m Machine) Rsync(args ...string) *exec.Cmd {
+	base, _ := m.SSH()
+	return exec.Command("rsync", append([]string{"-e", Quote(base)}, args...)...)
+}
+
+// Stop releases the machine. Without now, commands still running finish first.
+func (m Machine) Stop(now bool) error {
+	if m.Connected() {
+		op := "stop"
+		if now {
+			op = "exit"
+		}
+		_ = m.ssh("-O", op, m.Destination()).Run()
+		if now {
+			ui.Log("'%s' released", m.Name)
+		} else {
+			ui.Log("'%s' will be released once running commands end", m.Name)
+		}
+		return nil
+	}
+	running, err := m.Backend.Running()
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(running, m.Name) {
+		ui.Log("'%s' is not running", m.Name)
+		return nil
+	}
+	ui.Log("'%s' released", m.Name)
+	return m.Backend.Release(m.Name)
+}
+
+func (m Machine) lock() (unlock func(), err error) {
+	if err := os.MkdirAll(StateDir(), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(m.base()+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	released := false
+	return func() {
+		if !released {
+			released = true
+			f.Close()
+		}
+	}, nil
+}
+
+// Quote joins words into one POSIX shell command line.
+func Quote(words []string) string {
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@,+%") == "" {
+			quoted[i] = w
+		} else {
+			quoted[i] = "'" + strings.ReplaceAll(w, "'", `'"'"'`) + "'"
+		}
+	}
+	return strings.Join(quoted, " ")
+}
