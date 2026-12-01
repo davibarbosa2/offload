@@ -109,6 +109,7 @@ func (c *Colab) Create(machine, spec string) error {
 		}
 		s, err := sessions()
 		if err != nil {
+			_ = c.Release(machine) // started but unreachable for offload: do not leave it billing
 			return err
 		}
 		region := s[machine]
