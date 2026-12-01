@@ -54,7 +54,7 @@ Every call uses the machine named `default`. Give each agent or thread its own m
 OFFLOAD_SESSION=agent-1 offload run pnpm test
 ```
 
-Colab allows 5 running machines per account. Past that, offload reuses a running machine and says so.
+Colab allows 5 running machines per account. Past that, offload reuses one of its own running machines and says so. offload names its machines `offload-<session>` at the backend and never uses or stops any other.
 
 If your agent harness exposes a per-thread id, let offload name machines after it instead:
 
