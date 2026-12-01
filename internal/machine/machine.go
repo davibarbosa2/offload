@@ -128,6 +128,7 @@ func (m Machine) Connect() (Machine, error) {
 	if err != nil {
 		return m, err
 	}
+	created := false
 	if !slices.Contains(running, m.Name) {
 		if limit := m.Backend.MaxMachines(); total >= limit {
 			if len(running) == 0 {
@@ -146,10 +147,15 @@ func (m Machine) Connect() (Machine, error) {
 		if err := m.Backend.Create(m.id(), m.Spec); err != nil {
 			return m, err
 		}
+		created = true
 	}
 	master := exec.Command(masterSSH[0], append(masterSSH[1:], "-fN", m.Destination())...)
 	master.Stderr = os.Stderr
 	if err := master.Run(); err != nil {
+		if created { // nothing holds it, so nothing would ever release it
+			_ = m.Backend.Release(m.id())
+			return m, ui.Failf("could not connect to the new machine '%s' (%s); released it", m.Name, m.Backend.Name())
+		}
 		return m, ui.Failf("could not connect to '%s' (%s)", m.Name, m.Backend.Name())
 	}
 	return m, nil

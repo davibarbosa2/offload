@@ -88,3 +88,23 @@ func TestOnlyConnectDialsTheBackend(t *testing.T) {
 		t.Fatal("Connect did not dial the backend")
 	}
 }
+
+func TestNewMachineThatCannotConnectIsReleased(t *testing.T) {
+	b := &fake{} // nothing running; Create succeeds; the ProxyCommand fails
+
+	_, err := machine(t, b, "agent").Connect()
+
+	if err == nil || len(b.released) != 1 || b.released[0] != "offload-agent" {
+		t.Fatalf("err = %v, released %v", err, b.released)
+	}
+}
+
+func TestExistingMachineIsNotReleasedOnAFailedConnect(t *testing.T) {
+	b := &fake{machines: []string{"offload-agent"}}
+
+	_, err := machine(t, b, "agent").Connect()
+
+	if err == nil || len(b.released) != 0 {
+		t.Fatalf("err = %v, released %v", err, b.released)
+	}
+}
