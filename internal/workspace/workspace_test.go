@@ -103,3 +103,19 @@ func TestRefusesHomeDirectoryRepo(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestIgnoredRulesFollowGit(t *testing.T) {
+	root := repo(t)
+	write(t, filepath.Join(root, ".gitignore"), ".yarn/*\n!.yarn/releases\nnode_modules/\nlog*\n")
+	write(t, filepath.Join(root, ".git/info/exclude"), ".env\n")
+	for _, f := range []string{".yarn/cache/big", ".yarn/releases/yarn.cjs", "node_modules/x/i.js", ".env", "log*1", "app.js"} {
+		write(t, filepath.Join(root, f), "x")
+	}
+
+	rules, err := at(t, root).IgnoredRules()
+
+	want := "- /.env\n- /.yarn/cache/\n- /log\\*1\n- /node_modules/\n"
+	if err != nil || rules != want {
+		t.Fatalf("rules = %q, %v; want %q", rules, err, want)
+	}
+}
