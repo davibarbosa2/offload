@@ -5,7 +5,7 @@ description: Run heavy repo commands (full test suites, typecheck, builds, integ
 
 # offload
 
-`offload run <command>` syncs the current repo to a remote machine and runs the command there from the same subfolder. Uncommitted changes go along; `.git` and `.gitignore`d files do not. It installs dependencies when the lockfile changed and streams the output back. The exit code is the command's own. Exit code `125` means offload itself failed, and its message says why.
+`offload run <command>` syncs the current repo to a remote machine and runs the command there from the same subfolder. Uncommitted changes go along; `.git` and `.gitignore`d files do not. It installs dependencies when the lockfile changed and streams the output back. The exit code is the command's own. Exit code `125` means offload itself failed, including a failed dependency install on the machine, and its message says why.
 
 ## When to use it
 
