@@ -1,0 +1,116 @@
+// Package workspace finds the tree a command runs in and how to install its dependencies.
+package workspace
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+const ConfigFile = ".offload.toml"
+
+// Config is the optional .offload.toml at the workspace root.
+type Config struct {
+	Backend string `toml:"backend"`
+	VM      string `toml:"vm"`    // machine type, in the backend's syntax
+	Setup   string `toml:"setup"` // install command, replacing the one detected from the lockfile
+}
+
+type setup struct{ lockfile, command string }
+
+// First match wins, searched from the current directory up to the workspace root.
+var setups = []setup{
+	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
+	{"bun.lock", "command -v bun >/dev/null || npm i -g -s bun; bun install --frozen-lockfile"},
+	{"bun.lockb", "command -v bun >/dev/null || npm i -g -s bun; bun install --frozen-lockfile"},
+	{"yarn.lock", "corepack enable && yarn install"},
+	{"package-lock.json", "npm ci"},
+	{"uv.lock", "uv sync --frozen --all-extras"},
+	{"poetry.lock", "pip install -q poetry && poetry install"},
+	{"requirements.txt", "pip install -r requirements.txt"},
+}
+
+// Install says how to install dependencies on the machine.
+type Install struct {
+	Dir         string // relative to the workspace root, "" for the root
+	Command     string
+	Fingerprint string // changes with the lockfile or the command, so the machine reinstalls only then
+}
+
+type Workspace struct {
+	Root   string
+	Subdir string // cwd relative to Root, "" at the root
+	ID     string // stable name for this tree on the machine
+	Config Config
+}
+
+// At returns the workspace containing cwd: the git work tree, or cwd itself outside git.
+func At(cwd string) (Workspace, error) {
+	cwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return Workspace{}, err
+	}
+	root := cwd
+	if out, err := exec.Command("git", "-C", cwd, "rev-parse", "--show-toplevel").Output(); err == nil {
+		root = strings.TrimSpace(string(out))
+	}
+	ws := Workspace{Root: root, Subdir: rel(root, cwd), ID: filepath.Base(root) + "-" + hash(root)[:8]}
+	if _, err := toml.DecodeFile(filepath.Join(root, ConfigFile), &ws.Config); err != nil && !os.IsNotExist(err) {
+		return ws, err
+	}
+	return ws, nil
+}
+
+// Install finds the nearest lockfile between cwd and the root. nil means nothing to install.
+func (ws Workspace) Install() *Install {
+	for dir := filepath.Join(ws.Root, ws.Subdir); ; dir = filepath.Dir(dir) {
+		for _, s := range setups {
+			lock, err := os.ReadFile(filepath.Join(dir, s.lockfile))
+			if err != nil {
+				continue
+			}
+			command := s.command
+			if ws.Config.Setup != "" {
+				command = ws.Config.Setup
+			}
+			return &Install{rel(ws.Root, dir), command, hash(command + "\x00" + string(lock))}
+		}
+		if dir == ws.Root || dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	if ws.Config.Setup != "" {
+		return &Install{"", ws.Config.Setup, hash(ws.Config.Setup)}
+	}
+	return nil
+}
+
+// UsesNode reports whether a package.json sits between cwd and the root.
+func (ws Workspace) UsesNode() bool {
+	for dir := filepath.Join(ws.Root, ws.Subdir); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "package.json")); err == nil {
+			return true
+		}
+		if dir == ws.Root || dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+}
+
+func rel(root, path string) string {
+	r, _ := filepath.Rel(root, path)
+	if r == "." {
+		return ""
+	}
+	return filepath.ToSlash(r)
+}
+
+func hash(s string) string {
+	sum := sha1.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
