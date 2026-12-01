@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,11 +43,28 @@ func StateDir() string {
 	return filepath.Join(home, ".cache", "offload")
 }
 
+// Prefix marks the backend machines offload owns, so it never touches, reuses or stops others.
+const Prefix = "offload-"
+
+// id is the machine's name at the backend.
+func (m Machine) id() string { return Prefix + m.Name }
+
+// running lists offload's machines (names without the prefix) and how many run in total.
+func (m Machine) running() (ours []string, total int, err error) {
+	all, err := m.Backend.Running()
+	for _, name := range all {
+		if rest, ok := strings.CutPrefix(name, Prefix); ok {
+			ours = append(ours, rest)
+		}
+	}
+	return ours, len(all), err
+}
+
 func (m Machine) base() string { return filepath.Join(StateDir(), m.Backend.Name()+"-"+m.Name) }
 
 // SSH is the ssh command line (without destination) that goes through the shared connection.
 func (m Machine) SSH() ([]string, error) {
-	opts, err := m.Backend.SSHOptions(m.Name, m.Spec)
+	opts, err := m.Backend.SSHOptions(m.id(), m.Spec)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +76,7 @@ func (m Machine) SSH() ([]string, error) {
 	}), nil
 }
 
-func (m Machine) Destination() string { return m.Backend.Destination(m.Name) }
+func (m Machine) Destination() string { return m.Backend.Destination(m.id()) }
 
 func (m Machine) ssh(args ...string) *exec.Cmd {
 	base, _ := m.SSH() // callers reach here only after Connect validated the options
@@ -87,23 +105,26 @@ func (m Machine) Connect() (Machine, error) {
 	if m.Connected() {
 		return m, nil
 	}
-	running, err := m.Backend.Running()
+	running, total, err := m.running()
 	if err != nil {
 		return m, err
 	}
 	if !slices.Contains(running, m.Name) {
-		if limit := m.Backend.MaxMachines(); len(running) >= limit {
+		if limit := m.Backend.MaxMachines(); total >= limit {
+			if len(running) == 0 {
+				return m, ui.Failf("all %d %s machines are running and none is offload's; stop one first", limit, m.Backend.Name())
+			}
 			sort.Strings(running)
 			other := running[0]
 			if slices.Contains(running, "default") {
 				other = "default"
 			}
-			ui.Log("all %d %s machines are running; using '%s'", limit, m.Backend.Name(), other)
+			ui.Log("all %d %s machines are running; using offload's '%s'", limit, m.Backend.Name(), other)
 			unlock()
 			m.Name = other
 			return m.Connect()
 		}
-		if err := m.Backend.Create(m.Name, m.Spec); err != nil {
+		if err := m.Backend.Create(m.id(), m.Spec); err != nil {
 			return m, err
 		}
 	}
@@ -184,7 +205,7 @@ func (m Machine) Stop(now bool) error {
 		}
 		return nil
 	}
-	running, err := m.Backend.Running()
+	running, _, err := m.running()
 	if err != nil {
 		return err
 	}
@@ -193,7 +214,7 @@ func (m Machine) Stop(now bool) error {
 		return nil
 	}
 	ui.Log("'%s' released", m.Name)
-	return m.Backend.Release(m.Name)
+	return m.Backend.Release(m.id())
 }
 
 func (m Machine) lock() (unlock func(), err error) {
