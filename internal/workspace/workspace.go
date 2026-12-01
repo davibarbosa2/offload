@@ -22,18 +22,19 @@ type Config struct {
 	Setup   string `toml:"setup"` // install command, replacing the one detected from the lockfile
 }
 
-type setup struct{ lockfile, command string }
+// tool is the package manager whose laptop version the machine mirrors ("" for none).
+type setup struct{ lockfile, command, tool string }
 
 // First match wins, searched from the current directory up to the workspace root.
 var setups = []setup{
-	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
-	{"bun.lock", "command -v bun >/dev/null || npm i -g -s bun; bun install --frozen-lockfile"},
-	{"bun.lockb", "command -v bun >/dev/null || npm i -g -s bun; bun install --frozen-lockfile"},
-	{"yarn.lock", "corepack enable && yarn install"},
-	{"package-lock.json", "npm ci"},
-	{"uv.lock", "uv sync --frozen --all-extras"},
-	{"poetry.lock", "pip install -q poetry && poetry install"},
-	{"requirements.txt", "pip install -r requirements.txt"},
+	{"pnpm-lock.yaml", "pnpm install --frozen-lockfile", "pnpm"},
+	{"bun.lock", "bun install --frozen-lockfile", "bun"},
+	{"bun.lockb", "bun install --frozen-lockfile", "bun"},
+	{"yarn.lock", "corepack enable && yarn install", ""},
+	{"package-lock.json", "npm ci", ""},
+	{"uv.lock", "uv sync --frozen --all-extras", ""},
+	{"poetry.lock", "pip install -q poetry && poetry install", ""},
+	{"requirements.txt", "pip install -r requirements.txt", ""},
 }
 
 // Install says how to install dependencies on the machine.
@@ -41,6 +42,7 @@ type Install struct {
 	Dir         string // relative to the workspace root, "" for the root
 	Command     string
 	Fingerprint string // changes with the lockfile or the command, so the machine reinstalls only then
+	Tool        string // package manager to install at the laptop's version first, "" for none
 }
 
 type Workspace struct {
@@ -85,14 +87,14 @@ func (ws Workspace) Install() *Install {
 			if ws.Config.Setup != "" {
 				command = ws.Config.Setup
 			}
-			return &Install{rel(ws.Root, dir), command, hash(command + "\x00" + string(lock))}
+			return &Install{rel(ws.Root, dir), command, hash(command + "\x00" + string(lock)), s.tool}
 		}
 		if dir == ws.Root || dir == filepath.Dir(dir) {
 			break
 		}
 	}
 	if ws.Config.Setup != "" {
-		return &Install{"", ws.Config.Setup, hash(ws.Config.Setup)}
+		return &Install{"", ws.Config.Setup, hash(ws.Config.Setup), ""}
 	}
 	return nil
 }
