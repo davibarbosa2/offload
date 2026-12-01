@@ -1,4 +1,4 @@
-// Package payload is what offload copies to <workspace>/.offload/ on the machine: the bootstrap
+// Package payload is what offload copies to <workdir>/.offload/ on the machine: the bootstrap
 // that prepares and runs each command, and shims put first on its PATH.
 package payload
 

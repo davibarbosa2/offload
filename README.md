@@ -78,7 +78,8 @@ laptop                                     machine (Colab VM)
 offload run pnpm test
   ├─ ssh ControlMaster ──────────────────▶ created on first use
   │    ProxyCommand: colab ssh --proxy-mode --rm
-  ├─ rsync working tree + .offload/ ─────▶ /content/w/<repo>-<hash>/
+  ├─ rsync working tree ─────────────────▶ /content/w/<repo>-<hash>/
+  ├─ rsync bootstrap + shims ────────────▶ /content/w/.offload/
   └─ ssh: bootstrap.sh pnpm test ────────▶ same Node and pnpm versions as the laptop
        ◀── stdout, stderr, exit code        install if the lockfile changed, then run
 ```
