@@ -483,7 +483,7 @@ func loadUserDefaults() error {
 		dir = filepath.Join(home, ".config")
 	}
 	path := filepath.Join(dir, "offload", "config.toml")
-	var defaults map[string]string
+	var defaults map[string]any
 	if _, err := toml.DecodeFile(path, &defaults); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -494,8 +494,13 @@ func loadUserDefaults() error {
 		if !strings.HasPrefix(k, "OFFLOAD_") {
 			return ui.Failf("%s: %s is not an OFFLOAD_* variable", path, k)
 		}
+		switch v.(type) {
+		case string, int64, float64, bool:
+		default:
+			return ui.Failf("%s: %s must be a string, number or boolean", path, k)
+		}
 		if _, set := os.LookupEnv(k); !set {
-			os.Setenv(k, v)
+			os.Setenv(k, fmt.Sprint(v))
 		}
 	}
 	return nil
