@@ -181,10 +181,18 @@ func run(t target, pull, git bool, command []string) error {
 	if git {
 		gitFilter = "--filter=- /.git/**/.gitignore"
 	}
+	// The payload lives beside the workspaces, not inside one, so a repo's own .offload/ can
+	// neither replace it nor be replaced by it. Both syncs share the connection and run at once.
+	payloadDir := m.Backend.Workdir() + "/.offload"
+	env["OFFLOAD_PAYLOAD"] = payloadDir
+	payloadSync := m.Rsync("-a", "--mkpath", "--delete", stage+"/", m.Destination()+":"+payloadDir+"/")
+	payloadSync.Stdout, payloadSync.Stderr = os.Stderr, os.Stderr
+	payloadDone := make(chan error, 1)
+	go func() { payloadDone <- payloadSync.Run() }()
 	sync := m.Rsync("-az", "--mkpath", "--delete", gitFilter, "--exclude-from="+excludes, "--filter=:-r .gitignore",
-		ws.Root+"/", stage, m.Destination()+":"+remote+"/")
+		ws.Root+"/", m.Destination()+":"+remote+"/")
 	sync.Stdout, sync.Stderr = os.Stderr, os.Stderr
-	if err := sync.Run(); err != nil {
+	if err := errors.Join(sync.Run(), <-payloadDone); err != nil {
 		return ui.Failf("sync to the machine failed; run `offload doctor` (rsync >= 3.2.3 is required)")
 	}
 	if v := pmVersion(); v != "" {
@@ -192,14 +200,14 @@ func run(t target, pull, git bool, command []string) error {
 	}
 	env["OFFLOAD_PM_NAME"] = pm
 
-	code, err := m.Run(env, append([]string{"bash", remote + "/.offload/bootstrap.sh"}, command...))
+	code, err := m.Run(env, append([]string{"bash", payloadDir + "/bootstrap.sh"}, command...))
 	if err != nil {
 		return err
 	}
 	if pull {
 		// Changed and new files come back, except what git ignores (dependencies, build output).
 		// --update keeps anything edited here while the command ran.
-		back := m.Rsync("-a", "--update", "--itemize-changes", "--exclude=/.git", "--exclude=/.offload",
+		back := m.Rsync("-a", "--update", "--itemize-changes", "--exclude=/.git",
 			"--exclude-from="+excludes, "--filter=:- .gitignore", m.Destination()+":"+remote+"/", ws.Root+"/")
 		back.Stderr = os.Stderr
 		out, err := back.Output()
@@ -240,7 +248,7 @@ func background(name string, args ...string) func() string {
 	}
 }
 
-// stage writes `.offload/` as the machine should see it: the embedded payload plus the shims in
+// stage writes the payload directory as the machine should see it: the embedded payload plus the shims in
 // $OFFLOAD_SHIMS. Each run gets its own copy, so parallel runs never trip over each other.
 func stage() (string, error) {
 	if err := os.MkdirAll(machine.StateDir(), 0o700); err != nil {

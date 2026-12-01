@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs on the machine before every command. offload syncs it to <workspace>/.offload/ and calls
-#   env OFFLOAD_JOB=... OFFLOAD_ROOT=... [OFFLOAD_SUBDIR OFFLOAD_NODE OFFLOAD_PM OFFLOAD_GIT
+# Runs on the machine before every command. offload syncs it to <workdir>/.offload/ and calls
+#   env OFFLOAD_JOB=... OFFLOAD_ROOT=... OFFLOAD_PAYLOAD=... [OFFLOAD_SUBDIR OFFLOAD_NODE OFFLOAD_PM OFFLOAD_GIT
 #       OFFLOAD_INSTALL_DIR OFFLOAD_INSTALL OFFLOAD_FINGERPRINT] bash bootstrap.sh CMD...
 # Setup output goes to stderr, so stdout carries only the command's own output.
 set -euo pipefail
@@ -32,11 +32,10 @@ if [ -n "${OFFLOAD_NODE:-}" ]; then
   fi
   export PATH=$nd/bin:$PATH
 fi
-export PATH=$OFFLOAD_ROOT/.offload/bin:$PATH
+export PATH=$OFFLOAD_PAYLOAD/bin:$PATH
 
 if [ -n "${OFFLOAD_GIT:-}" ]; then
   git config --global safe.directory '*' # rsync keeps the laptop's file owner
-  grep -qx .offload "$OFFLOAD_ROOT/.git/info/exclude" 2>/dev/null || echo .offload >>"$OFFLOAD_ROOT/.git/info/exclude"
 fi
 
 # Install dependencies when the lockfile, the install command or a tool version changed.
