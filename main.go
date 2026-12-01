@@ -345,6 +345,7 @@ func statusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			ui.Log("this shell uses machine '%s'", m.Name)
 			return m.Backend.Status()
 		},
 	}
