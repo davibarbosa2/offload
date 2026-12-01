@@ -16,13 +16,13 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/term"
 
 	"github.com/davibarbosa2/offload/internal/backend"
+	"github.com/davibarbosa2/offload/internal/sh"
 	"github.com/davibarbosa2/offload/internal/ui"
 )
 
@@ -136,7 +136,7 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
 		args = append(args, "-t")
 	}
-	cmd := m.ssh(append(args, m.Destination(), Quote(words))...)
+	cmd := m.ssh(append(args, m.Destination(), sh.Quote(words))...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
 	signals := make(chan os.Signal, 1)
@@ -166,7 +166,7 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 // Rsync runs rsync with the shared connection as its transport.
 func (m Machine) Rsync(args ...string) *exec.Cmd {
 	base, _ := m.SSH()
-	return exec.Command("rsync", append([]string{"-e", Quote(base)}, args...)...)
+	return exec.Command("rsync", append([]string{"-e", sh.Quote(base)}, args...)...)
 }
 
 // Stop releases the machine. Without now, commands still running finish first.
@@ -215,17 +215,4 @@ func (m Machine) lock() (unlock func(), err error) {
 			f.Close()
 		}
 	}, nil
-}
-
-// Quote joins words into one POSIX shell command line.
-func Quote(words []string) string {
-	quoted := make([]string, len(words))
-	for i, w := range words {
-		if w != "" && strings.Trim(w, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./=:@,+%") == "" {
-			quoted[i] = w
-		} else {
-			quoted[i] = "'" + strings.ReplaceAll(w, "'", `'"'"'`) + "'"
-		}
-	}
-	return strings.Join(quoted, " ")
 }
