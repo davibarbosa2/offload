@@ -348,7 +348,7 @@ func forwardCmd() *cobra.Command {
 				}
 				tunnels = append(tunnels, "-L", "127.0.0.1:"+p+":127.0.0.1:"+p)
 			}
-			ssh, _ := m.SSH()
+			ssh := m.SSH()
 			control := func(op string) error {
 				args := append(append(ssh[1:], "-O", op), append(tunnels, m.Destination())...)
 				return exec.Command(ssh[0], args...).Run()

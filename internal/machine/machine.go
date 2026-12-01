@@ -69,25 +69,36 @@ func (m Machine) base() string {
 	return filepath.Join(StateDir(), hex.EncodeToString(sum[:6]))
 }
 
-// SSH is the ssh command line (without destination) that goes through the shared connection.
-func (m Machine) SSH() ([]string, error) {
+// common are the ssh options of every connection to this machine.
+func (m Machine) common() []string {
+	return []string{
+		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+		"-o", "ServerAliveInterval=30",
+		"-o", "ControlPath=" + m.base() + ".sock",
+		"-o", fmt.Sprintf("ControlPersist=%ds", int(m.Idle.Seconds())),
+	}
+}
+
+// SSH is the ssh command line (without destination) for everything after Connect. It only rides
+// the shared connection: with the master gone it fails instead of dialing the backend, which would
+// start a released machine again. (ssh keeps the first value of an option, so these come first.)
+func (m Machine) SSH() []string {
+	return slices.Concat([]string{"ssh", "-o", "ControlMaster=no", "-o", "ProxyCommand=false"}, m.common())
+}
+
+// master is the ssh command line that opens the shared connection through the backend.
+func (m Machine) master() ([]string, error) {
 	opts, err := m.Backend.SSHOptions(m.id(), m.Spec)
 	if err != nil {
 		return nil, err
 	}
-	return slices.Concat([]string{"ssh"}, opts, []string{
-		"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-		"-o", "ServerAliveInterval=30", "-o", "ControlMaster=auto",
-		"-o", "ControlPath=" + m.base() + ".sock",
-		"-o", fmt.Sprintf("ControlPersist=%ds", int(m.Idle.Seconds())),
-	}), nil
+	return slices.Concat([]string{"ssh"}, opts, []string{"-o", "ControlMaster=yes"}, m.common()), nil
 }
 
 func (m Machine) Destination() string { return m.Backend.Destination(m.id()) }
 
 func (m Machine) ssh(args ...string) *exec.Cmd {
-	base, _ := m.SSH() // callers reach here only after Connect validated the options
-	full := slices.Concat(base, args)
+	full := slices.Concat(m.SSH(), args)
 	return exec.Command(full[0], full[1:]...)
 }
 
@@ -98,7 +109,8 @@ func (m Machine) Connected() bool {
 // Connect opens the connection, starting the machine if needed, and returns the machine actually
 // used: with every slot taken, it falls back to a running machine rather than failing.
 func (m Machine) Connect() (Machine, error) {
-	if _, err := m.SSH(); err != nil {
+	masterSSH, err := m.master()
+	if err != nil {
 		return m, err
 	}
 	if m.Connected() {
@@ -135,7 +147,7 @@ func (m Machine) Connect() (Machine, error) {
 			return m, err
 		}
 	}
-	master := m.ssh("-fN", m.Destination())
+	master := exec.Command(masterSSH[0], append(masterSSH[1:], "-fN", m.Destination())...)
 	master.Stderr = os.Stderr
 	if err := master.Run(); err != nil {
 		return m, ui.Failf("could not connect to '%s' (%s)", m.Name, m.Backend.Name())
@@ -188,7 +200,7 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 		ui.Log("stopping the command on '%s'… (again to quit now)", m.Name)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		base, _ := m.SSH()
+		base := m.SSH()
 		line := fmt.Sprintf("pgid=$(cat /tmp/offload-jobs/%[1]s 2>/dev/null) && rm -f /tmp/offload-jobs/%[1]s && kill -TERM -- -$pgid", job)
 		kill := exec.CommandContext(ctx, base[0], append(base[1:], m.Destination(), line)...)
 		killed := make(chan struct{})
@@ -213,8 +225,7 @@ func (m Machine) Output(line string) ([]byte, error) {
 
 // Rsync runs rsync with the shared connection as its transport.
 func (m Machine) Rsync(args ...string) *exec.Cmd {
-	base, _ := m.SSH()
-	return exec.Command("rsync", append([]string{"-e", sh.Quote(base)}, args...)...)
+	return exec.Command("rsync", append([]string{"-e", sh.Quote(m.SSH())}, args...)...)
 }
 
 // Stop releases the machine. Without now, commands still running finish first.
