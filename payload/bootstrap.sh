@@ -4,6 +4,9 @@
 #       OFFLOAD_INSTALL_DIR OFFLOAD_INSTALL OFFLOAD_FINGERPRINT] bash bootstrap.sh CMD...
 # Setup output goes to stderr, so stdout carries only the command's own output.
 set -euo pipefail
+# A failure before the command is offload's (setup), not the command's: exit 125, not the
+# installer's own code, so a broken install never reads as a failing test.
+trap 'echo "offload: setup failed (exit $?)" >&2; exit 125' ERR
 
 # The process group, so offload can stop the command if it is interrupted on the laptop.
 mkdir -p /tmp/offload-jobs && ps -o pgid= $$ | tr -d ' ' >"/tmp/offload-jobs/$OFFLOAD_JOB"
@@ -46,5 +49,6 @@ if [ -n "${OFFLOAD_INSTALL:-}" ]; then
 fi
 
 exec 8>&- # release the setup lock; the command must not hold it
+trap - ERR
 cd "$OFFLOAD_ROOT/${OFFLOAD_SUBDIR:-}"
 exec "$@"
