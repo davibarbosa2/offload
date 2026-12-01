@@ -8,6 +8,10 @@ set -euo pipefail
 # The process group, so offload can stop the command if it is interrupted on the laptop.
 mkdir -p /tmp/offload-jobs && ps -o pgid= $$ | tr -d ' ' >"/tmp/offload-jobs/$OFFLOAD_JOB"
 
+# Setup runs one at a time per machine: parallel calls would install into the same folders.
+exec 8>/tmp/offload-setup.lock
+flock 8
+
 # Same Node as the laptop.
 if [ -n "${OFFLOAD_NODE:-}" ]; then
   nd=/opt/node-$OFFLOAD_NODE-linux-x64
@@ -41,5 +45,6 @@ if [ -n "${OFFLOAD_INSTALL:-}" ]; then
   [ ! -d "$venv" ] || export PATH=$venv:$PATH
 fi
 
+exec 8>&- # release the setup lock; the command must not hold it
 cd "$OFFLOAD_ROOT/${OFFLOAD_SUBDIR:-}"
 exec "$@"
