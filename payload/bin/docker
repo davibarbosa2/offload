@@ -32,6 +32,15 @@ def sh(*cmd, user=None, **kw):
 
 
 def apt(*pkgs):
+    # One apt at a time on the machine: parallel `compose up` in other projects would fail on
+    # dpkg's lock otherwise.
+    os.makedirs(ROOT, exist_ok=True)
+    with open(f"{ROOT}/apt.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _apt(*pkgs)
+
+
+def _apt(*pkgs):
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
     q = dict(env=env, stdout=subprocess.DEVNULL)
     print(f"offload docker: installing {' '.join(pkgs)} (first use only)", file=sys.stderr)
@@ -84,14 +93,18 @@ def args(svc, prog):
 
 
 def env(svc):
+    # A name without a value (`- POSTGRES_USER`, `POSTGRES_USER:`) passes the variable through.
     e = svc.get("environment") or {}
     if isinstance(e, list):
-        e = dict(x.split("=", 1) for x in e)
-    return {k: str(v) for k, v in e.items()}
+        e = dict(x.split("=", 1) if "=" in x else (x, None) for x in e)
+    e = {k: os.environ.get(k) if v is None else v for k, v in e.items()}
+    return {k: str(v) for k, v in e.items() if v is not None}
 
 
 def pg_major(svc):
-    return (re.search(r":(\d+)", svc["image"]) or die(f"image {svc['image']} has no version in its tag"))[1]
+    # The tag follows the last "/", so a registry port (localhost:5000/postgres:16) is not a version.
+    name = svc["image"].rsplit("/", 1)[-1]
+    return (re.search(r":(\d+)", name) or die(f"image {svc['image']} has no version in its tag"))[1]
 
 
 def postgres_up(name, svc, data, base):
@@ -258,10 +271,13 @@ def run(argv):
                        "--health-cmd", "--health-interval", "--health-start-period", "--health-retries", "--shm-size"}
     while i < len(argv) and argv[i].startswith("-"):
         a, v = argv[i], argv[i + 1] if i + 1 < len(argv) else None
-        if "=" in a and a.startswith("--"):
-            a, v = a.split("=", 1); i -= 1
+        inline = "=" in a and a.startswith("--")
+        if inline:
+            a, v = a.split("=", 1)
         if a in ("-e", "--env"):
-            k, _, val = v.partition("="); svc["environment"][k] = val
+            k, eq, val = v.partition("=")
+            if eq or k in os.environ:  # `-e NAME` passes the variable through
+                svc["environment"][k] = val if eq else os.environ[k]
         elif a in ("-p", "--publish"):
             svc["ports"].append(v)
         elif a in ("-v", "--volume"):
@@ -272,7 +288,7 @@ def run(argv):
             k, _, val = v.partition("="); svc["labels"][k] = val
         elif a == "--tmpfs":
             svc["tmpfs"] = [v]
-        i += 2 if a in flag_with_value else 1
+        i += 1 if inline or a not in flag_with_value else 2
     if i >= len(argv):
         die("docker run without an image")
     svc["image"], svc["command"] = argv[i], argv[i + 1:]
