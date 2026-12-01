@@ -1,6 +1,8 @@
 package machine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,13 +14,18 @@ import (
 type fake struct {
 	machines []string
 	released []string
+	proxy    string // ProxyCommand; "false" when empty
 }
 
 func (*fake) Name() string     { return "fake" }
 func (*fake) Workdir() string  { return "/w" }
 func (*fake) MaxMachines() int { return 2 }
-func (*fake) SSHOptions(string, string) ([]string, error) {
-	return []string{"-o", "ProxyCommand=false"}, nil
+func (f *fake) SSHOptions(string, string) ([]string, error) {
+	proxy := f.proxy
+	if proxy == "" {
+		proxy = "false"
+	}
+	return []string{"-o", "ProxyCommand=" + proxy}, nil
 }
 func (*fake) Destination(string) string    { return "root@fake" }
 func (f *fake) Running() ([]string, error) { return f.machines, nil }
@@ -61,5 +68,23 @@ func TestSocketPathLengthDoesNotGrowWithTheSessionName(t *testing.T) {
 
 	if len(long.base()) != len(short.base()) || long.base() == short.base() {
 		t.Fatalf("short %s, long %s", short.base(), long.base())
+	}
+}
+
+func TestOnlyConnectDialsTheBackend(t *testing.T) {
+	dialed := filepath.Join(t.TempDir(), "dialed")
+	b := &fake{machines: []string{"offload-agent"}, proxy: "touch " + dialed}
+	m := machine(t, b, "agent")
+
+	if _, err := m.Output("true"); err == nil {
+		t.Fatal("ran a command with no connection open")
+	}
+	if _, err := os.Stat(dialed); err == nil {
+		t.Fatal("a command after Connect dialed the backend, which would start a released machine")
+	}
+
+	_, _ = m.Connect()
+	if _, err := os.Stat(dialed); err != nil {
+		t.Fatal("Connect did not dial the backend")
 	}
 }
