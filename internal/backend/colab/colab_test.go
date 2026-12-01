@@ -18,7 +18,7 @@ func TestFlags(t *testing.T) {
 			t.Errorf("Flags(%q) = %v, %v; want %v", spec, got, err, want)
 		}
 	}
-	for _, bad := range []string{"gpu", "huge", "cpu:2"} {
+	for _, bad := range []string{"gpu", "huge", "cpu:2", "tpu:v5e1; touch pwned", "gpu:$(touch pwned)", "tpu:a b"} {
 		if _, err := Flags(bad); err == nil {
 			t.Errorf("Flags(%q) accepted", bad)
 		}

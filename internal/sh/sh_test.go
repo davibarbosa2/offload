@@ -1,4 +1,4 @@
-package machine
+package sh
 
 import (
 	"os/exec"

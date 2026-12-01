@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/davibarbosa2/offload/internal/backend"
+	"github.com/davibarbosa2/offload/internal/sh"
 	"github.com/davibarbosa2/offload/internal/ui"
 )
 
@@ -38,6 +39,8 @@ func (*Colab) Release(machine string) error {
 	return exec.Command("colab", "stop", "-s", machine).Run()
 }
 
+var accelerator = regexp.MustCompile(`^[a-z0-9]+$`)
+
 // Flags turns `cpu`, `high-mem`, `gpu:T4`, `tpu:v5e1`, or a `+` combination (`gpu:A100+high-mem`)
 // into colab CLI flags.
 func Flags(spec string) ([]string, error) {
@@ -48,9 +51,9 @@ func Flags(spec string) ([]string, error) {
 		case kind == "cpu" && arg == "":
 		case kind == "high-mem" && arg == "":
 			out = append(out, "--high-mem")
-		case kind == "gpu" && arg != "":
+		case kind == "gpu" && accelerator.MatchString(arg):
 			out = append(out, "--gpu", strings.ToUpper(arg))
-		case kind == "tpu" && arg != "":
+		case kind == "tpu" && accelerator.MatchString(arg):
 			out = append(out, "--tpu", arg)
 		default:
 			return nil, ui.Failf("unknown Colab VM type %q; use cpu, high-mem, gpu:<T4|L4|A100|H100>, tpu:<v5e1|v6e1>", spec)
@@ -65,7 +68,7 @@ func (*Colab) SSHOptions(machine, spec string) ([]string, error) {
 		return nil, err
 	}
 	proxy := append([]string{"colab", "ssh", "--proxy-mode", "--rm", "-s", machine}, flags...)
-	return []string{"-o", "ProxyCommand=" + strings.Join(proxy, " ")}, nil
+	return []string{"-o", "ProxyCommand=" + sh.Quote(proxy)}, nil
 }
 
 var sessionLine = regexp.MustCompile(`(?m)^\[([^\]]+)\] m-[a-z]+-([a-z]+\d)`)
