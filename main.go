@@ -128,7 +128,7 @@ func run(t target, pull, git bool, command []string) error {
 	}
 	ws, err := workspace.At(cwd)
 	if err != nil {
-		return ui.Failf("%s: %v", workspace.ConfigFile, err)
+		return err
 	}
 	m, err := t.machine(ws.Config)
 	if err != nil {

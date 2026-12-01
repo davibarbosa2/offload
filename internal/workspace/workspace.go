@@ -4,6 +4,7 @@ package workspace
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,19 +50,25 @@ type Workspace struct {
 	Config Config
 }
 
-// At returns the workspace containing cwd: the git work tree, or cwd itself outside git.
+// At returns the git work tree containing cwd. Outside git there is no way to tell what is safe to
+// send, so it refuses, and it never sends a whole home directory or filesystem.
 func At(cwd string) (Workspace, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return Workspace{}, err
 	}
-	root := cwd
-	if out, err := exec.Command("git", "-C", cwd, "rev-parse", "--show-toplevel").Output(); err == nil {
-		root = strings.TrimSpace(string(out))
+	out, err := exec.Command("git", "-C", cwd, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return Workspace{}, fmt.Errorf("%s is not inside a git work tree; offload sends the files git sees", cwd)
+	}
+	root := strings.TrimSpace(string(out))
+	home, _ := os.UserHomeDir()
+	if home, _ = filepath.EvalSymlinks(home); root == home || root == "/" {
+		return Workspace{}, fmt.Errorf("the git work tree is %s; offload will not send a whole home directory or filesystem", root)
 	}
 	ws := Workspace{Root: root, Subdir: rel(root, cwd), ID: filepath.Base(root) + "-" + hash(root)[:8]}
 	if _, err := toml.DecodeFile(filepath.Join(root, ConfigFile), &ws.Config); err != nil && !os.IsNotExist(err) {
-		return ws, err
+		return ws, fmt.Errorf("%s: %w", ConfigFile, err)
 	}
 	return ws, nil
 }

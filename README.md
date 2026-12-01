@@ -44,7 +44,7 @@ offload status                           # running machines and balance
 offload stop                             # release the machine now
 ```
 
-The command runs from the same subfolder, so `cd packages/web && offload run pnpm test` works in a monorepo. If you press Ctrl-C or kill offload, the remote command stops too.
+offload runs inside a git work tree and sends the files git sees. It refuses to run outside git, or when the work tree is your home directory. The command runs from the same subfolder, so `cd packages/web && offload run pnpm test` works in a monorepo. If you press Ctrl-C or kill offload, the remote command stops too.
 
 ### One machine per agent
 
