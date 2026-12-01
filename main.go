@@ -27,6 +27,7 @@ import (
 	"github.com/davibarbosa2/offload/internal/backend"
 	"github.com/davibarbosa2/offload/internal/backend/colab"
 	"github.com/davibarbosa2/offload/internal/machine"
+	"github.com/davibarbosa2/offload/internal/sh"
 	"github.com/davibarbosa2/offload/internal/ui"
 	"github.com/davibarbosa2/offload/internal/workspace"
 	"github.com/davibarbosa2/offload/payload"
@@ -205,26 +206,51 @@ func run(t target, pull, git bool, command []string) error {
 		return err
 	}
 	if pull {
-		// Changed and new files come back, except what git ignores (dependencies, build output).
-		// --update keeps anything edited here while the command ran.
-		back := m.Rsync("-a", "--update", "--itemize-changes", "--exclude=/.git",
-			"--exclude-from="+excludes, "--filter=:- .gitignore", m.Destination()+":"+remote+"/", ws.Root+"/")
-		back.Stderr = os.Stderr
-		out, err := back.Output()
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, ">f") {
-				ui.Log("pulled %s", strings.SplitN(line, " ", 2)[1])
-			}
-		}
-		if err != nil {
-			if code == 0 {
-				return ui.Failf("the command succeeded but bringing files back failed: %v", err)
-			}
-			ui.Log("bringing files back failed: %v", err)
+		if err := pullBack(m, ws, remote, excludes, code); err != nil {
+			return err
 		}
 	}
 	if code != 0 {
 		return exitCode(code)
+	}
+	return nil
+}
+
+// pullBack brings back the files the command changed or created, except what git ignores
+// (dependencies, build output). --update keeps anything edited here while the command ran.
+func pullBack(m machine.Machine, ws workspace.Workspace, remote, localExcludes string, code int) error {
+	// 125 and up means offload failed, the command was not found or was killed, or the connection
+	// dropped: whatever is on the machine may be half written.
+	if code >= 125 {
+		ui.Log("not bringing files back: the command ended with %d", code)
+		return nil
+	}
+	// What the machine built (node_modules, .venv) may not exist here, so ask git on the machine
+	// too; rsync's own .gitignore reading gets '!' negations wrong.
+	ignored, err := m.Output("cd " + sh.Quote([]string{remote}) + " && " + workspace.ListIgnored)
+	if err != nil {
+		return ui.Failf("could not list ignored files on the machine: %v", err)
+	}
+	remoteExcludes := localExcludes + ".remote"
+	if err := os.WriteFile(remoteExcludes, []byte(workspace.ExcludeRules(ignored)), 0o600); err != nil {
+		return err
+	}
+	// No symlinks pointing outside the tree, devices or special files; .git in any letter case,
+	// since macOS folds case and a .GIT/ would land in .git/.
+	back := m.Rsync("-rlpt", "--safe-links", "--update", "--itemize-changes", "--exclude=/.[gG][iI][tT]",
+		"--exclude-from="+localExcludes, "--exclude-from="+remoteExcludes, m.Destination()+":"+remote+"/", ws.Root+"/")
+	back.Stderr = os.Stderr
+	out, err := back.Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, ">f") {
+			ui.Log("pulled %s", strings.SplitN(line, " ", 2)[1])
+		}
+	}
+	if err != nil {
+		if code == 0 {
+			return ui.Failf("the command succeeded but bringing files back failed: %v", err)
+		}
+		ui.Log("bringing files back failed: %v", err)
 	}
 	return nil
 }

@@ -106,14 +106,24 @@ func (ws Workspace) IgnoredRules() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git ls-files: %w", err)
 	}
+	return ExcludeRules(out), nil
+}
+
+// ListIgnored is a shell command that prints, NUL-separated, the paths git would ignore in the
+// current folder, using only its .gitignore files. It needs no .git, so it works on the machine.
+const ListIgnored = `GIT_DIR=$(mktemp -d) && export GIT_DIR GIT_WORK_TREE=. && git init -q && ` +
+	`git ls-files --others --ignored --exclude-standard --directory -z; rm -rf "$GIT_DIR"`
+
+// ExcludeRules turns NUL-separated paths from `git ls-files -z` into anchored rsync excludes.
+func ExcludeRules(paths []byte) string {
 	var rules strings.Builder
-	for _, path := range strings.Split(string(out), "\x00") {
+	for _, path := range strings.Split(string(paths), "\x00") {
 		if path == "" || strings.Contains(path, "\n") {
 			continue
 		}
 		rules.WriteString("- /" + escapeWildcards.Replace(path) + "\n")
 	}
-	return rules.String(), nil
+	return rules.String()
 }
 
 // rsync treats * ? [ in a pattern as wildcards; ignored paths must match literally.

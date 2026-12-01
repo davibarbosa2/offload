@@ -128,3 +128,21 @@ func TestBunProjectMirrorsBun(t *testing.T) {
 		t.Fatalf("install=%+v", in)
 	}
 }
+
+func TestListIgnoredHonorsNegationsWithoutAGitDir(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, ".gitignore"), "dist/*\n!dist/keep.txt\nnode_modules/\n")
+	for _, f := range []string{"dist/keep.txt", "dist/bundle.js", "node_modules/x/a.js", "src.js"} {
+		write(t, filepath.Join(dir, f), "x")
+	}
+	cmd := exec.Command("sh", "-c", ListIgnored)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+
+	if rules := ExcludeRules(out); err != nil || rules != "- /dist/bundle.js\n- /node_modules/\n" {
+		t.Fatalf("rules = %q, %v", rules, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		t.Fatal("left a .git behind")
+	}
+}
