@@ -100,7 +100,7 @@ offload run pnpm test
 | | | `setup` | detected from the lockfile |
 | | `OFFLOAD_SHIMS` | | extra folders of executables to put first on the machine's PATH |
 
-Defaults for every repo go in `~/.config/offload/config.toml`, using the same variable names. The environment still wins:
+Defaults for every repo go in `~/.config/offload/config.toml`, using the same variable names. Precedence is flag, then environment, then the repo's `.offload.toml`, then `config.toml`. A repo's `.offload.toml` cannot pick a GPU or TPU machine, since those bill far more; only `--vm`, `OFFLOAD_VM` or `config.toml` can:
 
 ```toml
 OFFLOAD_VM = "high-mem"

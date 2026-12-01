@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,6 +61,11 @@ func Flags(spec string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func (*Colab) Accelerated(spec string) bool {
+	flags, _ := Flags(spec)
+	return slices.Contains(flags, "--gpu") || slices.Contains(flags, "--tpu")
 }
 
 func (*Colab) SSHOptions(machine, spec string) ([]string, error) {

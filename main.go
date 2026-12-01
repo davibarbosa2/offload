@@ -60,36 +60,54 @@ func (t *target) register(cmd *cobra.Command) {
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-// machine resolves flags > environment > .offload.toml > defaults.
+// userDefaults holds the config.toml values a repo's .offload.toml may override. The other
+// OFFLOAD_* values become environment defaults in loadUserDefaults.
+var userDefaults = map[string]string{}
+
+// repoOverridable are the settings .offload.toml can also set; there the repo beats config.toml.
+var repoOverridable = []string{"OFFLOAD_BACKEND", "OFFLOAD_VM"}
+
+// machine resolves flags > environment > .offload.toml > ~/.config/offload/config.toml > defaults.
+// A repo's .offload.toml may not pick an accelerated (GPU/TPU) machine: those bill far more, so
+// only the user picks them.
 func (t *target) machine(cfg workspace.Config) (machine.Machine, error) {
-	pick := func(flag, env, config, def string) string {
-		for _, v := range []string{flag, os.Getenv(env), config} {
+	pick := func(flag, env, config, def string) (value string, fromRepo bool) {
+		for _, v := range []string{flag, os.Getenv(env)} {
 			if v != "" {
-				return v
+				return v, false
 			}
 		}
-		return def
+		if config != "" {
+			return config, true
+		}
+		if v := userDefaults[env]; v != "" {
+			return v, false
+		}
+		return def, false
 	}
-	name := pick(t.backend, "OFFLOAD_BACKEND", cfg.Backend, "colab")
+	name, _ := pick(t.backend, "OFFLOAD_BACKEND", cfg.Backend, "colab")
 	newBackend, ok := backends[name]
 	if !ok {
 		return machine.Machine{}, ui.Failf("unknown backend %q; available: %s", name, strings.Join(slices.Sorted(maps.Keys(backends)), ", "))
 	}
-	session := pick(t.session, "OFFLOAD_SESSION", sessionFrom(), "default")
+	b := newBackend()
+	session, _ := pick(t.session, "OFFLOAD_SESSION", "", sessionFrom())
+	if session == "" {
+		session = "default"
+	}
 	if !validName.MatchString(session) {
 		return machine.Machine{}, ui.Failf("session name %q: use letters, digits, '.', '_' and '-'", session)
 	}
-	rawIdle := pick(t.idle, "OFFLOAD_IDLE", "", "20m")
+	rawIdle, _ := pick(t.idle, "OFFLOAD_IDLE", "", "20m")
 	idle, err := time.ParseDuration(rawIdle)
 	if err != nil || idle < time.Minute {
 		return machine.Machine{}, ui.Failf("idle timeout %q: use a duration of at least 1m, like 20m", rawIdle)
 	}
-	return machine.Machine{
-		Backend: newBackend(),
-		Name:    session,
-		Spec:    pick(t.vm, "OFFLOAD_VM", cfg.VM, "cpu"),
-		Idle:    idle,
-	}, nil
+	spec, fromRepo := pick(t.vm, "OFFLOAD_VM", cfg.VM, "cpu")
+	if fromRepo && b.Accelerated(spec) {
+		return machine.Machine{}, ui.Failf("%s asks for vm = %q; GPU/TPU machines bill far more, so only --vm, OFFLOAD_VM or ~/.config/offload/config.toml can pick one", workspace.ConfigFile, spec)
+	}
+	return machine.Machine{Backend: b, Name: session, Spec: spec, Idle: idle}, nil
 }
 
 func runCmd() *cobra.Command {
@@ -475,7 +493,7 @@ func sessionFrom() string {
 }
 
 // loadUserDefaults applies ~/.config/offload/config.toml: OFFLOAD_* variables used as defaults,
-// so the environment still wins.
+// so the environment still wins, and for repoOverridable settings so does .offload.toml.
 func loadUserDefaults() error {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
@@ -499,7 +517,9 @@ func loadUserDefaults() error {
 		default:
 			return ui.Failf("%s: %s must be a string, number or boolean", path, k)
 		}
-		if _, set := os.LookupEnv(k); !set {
+		if slices.Contains(repoOverridable, k) {
+			userDefaults[k] = fmt.Sprint(v)
+		} else if _, set := os.LookupEnv(k); !set {
 			os.Setenv(k, fmt.Sprint(v))
 		}
 	}

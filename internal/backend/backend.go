@@ -19,6 +19,8 @@ type Backend interface {
 	MaxMachines() int
 	// SSHOptions reach the machine (e.g. a ProxyCommand). Closing the connection must release it.
 	SSHOptions(machine, spec string) ([]string, error)
+	// Accelerated reports whether spec asks for a GPU/TPU (or similarly expensive) machine.
+	Accelerated(spec string) bool
 	// Destination is user@host for ssh and rsync.
 	Destination(machine string) string
 	// Running lists this account's running machines.
