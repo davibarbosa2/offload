@@ -198,13 +198,22 @@ func run(t target, pull, git bool, command []string) error {
 		return err
 	}
 	if pull {
-		back := m.Rsync("-a", "--update", "--existing", "--itemize-changes", "--filter=:- .gitignore",
-			"--exclude=.git", "--exclude=.offload", m.Destination()+":"+remote+"/", ws.Root+"/")
-		out, _ := back.Output()
+		// Changed and new files come back, except what git ignores (dependencies, build output).
+		// --update keeps anything edited here while the command ran.
+		back := m.Rsync("-a", "--update", "--itemize-changes", "--exclude=/.git", "--exclude=/.offload",
+			"--exclude-from="+excludes, "--filter=:- .gitignore", m.Destination()+":"+remote+"/", ws.Root+"/")
+		back.Stderr = os.Stderr
+		out, err := back.Output()
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.HasPrefix(line, ">f") {
 				ui.Log("pulled %s", strings.SplitN(line, " ", 2)[1])
 			}
+		}
+		if err != nil {
+			if code == 0 {
+				return ui.Failf("the command succeeded but bringing files back failed: %v", err)
+			}
+			ui.Log("bringing files back failed: %v", err)
 		}
 	}
 	if code != 0 {
