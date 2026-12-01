@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/charmbracelet/fang"
 	"github.com/spf13/cobra"
 
@@ -49,7 +52,7 @@ type target struct {
 func (t *target) register(cmd *cobra.Command) {
 	f := cmd.Flags()
 	f.StringVar(&t.backend, "backend", "", "where machines come from [$OFFLOAD_BACKEND, default colab]")
-	f.StringVarP(&t.session, "session", "s", "", "machine name; give each agent or thread its own [$OFFLOAD_SESSION, default \"default\"]")
+	f.StringVarP(&t.session, "session", "s", "", "machine name; give each agent or thread its own [$OFFLOAD_SESSION, $OFFLOAD_SESSION_FROM, default \"default\"]")
 	f.StringVar(&t.vm, "vm", "", "machine type when it is created, e.g. cpu, high-mem, gpu:T4 [$OFFLOAD_VM, default cpu]")
 	f.StringVar(&t.idle, "idle", "", "release the machine after this long with no command running [$OFFLOAD_IDLE, default 20m]")
 }
@@ -71,7 +74,7 @@ func (t *target) machine(cfg workspace.Config) (machine.Machine, error) {
 	if !ok {
 		return machine.Machine{}, ui.Failf("unknown backend %q; available: %s", name, strings.Join(slices.Sorted(maps.Keys(backends)), ", "))
 	}
-	session := pick(t.session, "OFFLOAD_SESSION", "", "default")
+	session := pick(t.session, "OFFLOAD_SESSION", sessionFrom(), "default")
 	if !validName.MatchString(session) {
 		return machine.Machine{}, ui.Failf("session name %q: use letters, digits, '.', '_' and '-'", session)
 	}
@@ -236,6 +239,10 @@ func stage() (string, error) {
 	for _, extra := range filepath.SplitList(os.Getenv("OFFLOAD_SHIMS")) {
 		if extra == "" {
 			continue
+		}
+		if rest, ok := strings.CutPrefix(extra, "~/"); ok {
+			home, _ := os.UserHomeDir()
+			extra = filepath.Join(home, rest)
 		}
 		bin := filepath.Join(dir, "bin")
 		entries, err := os.ReadDir(extra)
@@ -403,7 +410,49 @@ func skillCmd() *cobra.Command {
 	}
 }
 
+// sessionFrom names the machine after the environment variable in $OFFLOAD_SESSION_FROM, e.g.
+// an agent harness's thread id, so every thread gets its own machine without setting anything.
+func sessionFrom() string {
+	value := os.Getenv(os.Getenv("OFFLOAD_SESSION_FROM"))
+	if value == "" {
+		return ""
+	}
+	sum := sha1.Sum([]byte(value))
+	return "s-" + hex.EncodeToString(sum[:4])
+}
+
+// loadUserDefaults applies ~/.config/offload/config.toml: OFFLOAD_* variables used as defaults,
+// so the environment still wins.
+func loadUserDefaults() error {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".config")
+	}
+	path := filepath.Join(dir, "offload", "config.toml")
+	var defaults map[string]string
+	if _, err := toml.DecodeFile(path, &defaults); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return ui.Failf("%s: %v", path, err)
+	}
+	for k, v := range defaults {
+		if !strings.HasPrefix(k, "OFFLOAD_") {
+			return ui.Failf("%s: %s is not an OFFLOAD_* variable", path, k)
+		}
+		if _, set := os.LookupEnv(k); !set {
+			os.Setenv(k, v)
+		}
+	}
+	return nil
+}
+
 func main() {
+	if err := loadUserDefaults(); err != nil {
+		ui.Error(err)
+		os.Exit(125)
+	}
 	root := &cobra.Command{
 		Use:   "offload",
 		Short: "Run your repo's heavy commands on a disposable remote machine, as if they ran locally",

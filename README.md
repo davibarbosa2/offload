@@ -56,6 +56,12 @@ OFFLOAD_SESSION=agent-1 offload run pnpm test
 
 Colab allows 5 running machines per account. Past that, offload reuses a running machine and says so.
 
+If your agent harness exposes a per-thread id, let offload name machines after it instead:
+
+```bash
+export OFFLOAD_SESSION_FROM=MY_HARNESS_THREAD_ID   # machine "s-<hash of its value>"
+```
+
 ### Teach your agent
 
 `offload skill` prints a `SKILL.md` that tells coding agents when to offload and when to stay local. Install it where your agent reads skills, for example:
@@ -86,12 +92,21 @@ offload run pnpm test
 
 | Flag | Environment | `.offload.toml` | Default |
 |---|---|---|---|
-| `-s, --session` | `OFFLOAD_SESSION` | | `default` |
+| `-s, --session` | `OFFLOAD_SESSION` | | `$OFFLOAD_SESSION_FROM`, then `default` |
 | `--vm` | `OFFLOAD_VM` | `vm` | `cpu` |
 | `--idle` | `OFFLOAD_IDLE` | | `20m` |
 | `--backend` | `OFFLOAD_BACKEND` | `backend` | `colab` |
 | | | `setup` | detected from the lockfile |
 | | `OFFLOAD_SHIMS` | | extra folders of executables to put first on the machine's PATH |
+
+Defaults for every repo go in `~/.config/offload/config.toml`, using the same variable names. The environment still wins:
+
+```toml
+OFFLOAD_VM = "high-mem"
+OFFLOAD_SESSION_FROM = "MY_HARNESS_THREAD_ID"
+OFFLOAD_SHIMS = "~/offload-shims"
+OFFLOAD_COLAB_REGIONS = "us"
+```
 
 The Colab backend takes these machine types: `cpu`, `high-mem` (8 vCPU, 50 GB), `gpu:T4`, `gpu:L4`, `gpu:A100`, `tpu:v5e1`. You can combine them with `+`, as in `gpu:A100+high-mem`. `OFFLOAD_COLAB_REGIONS="us"` makes offload recreate a new VM until it lands in a matching region.
 
