@@ -47,11 +47,34 @@ def apt(*pkgs):
 
 
 def host_port(svc, inner):
+    # "5432", "5433:5432", "127.0.0.1:5433:5432", "5433:5432/tcp"; a bare port publishes as itself.
     for p in svc.get("ports", []):
-        parts = str(p).split(":")
+        parts = str(p).split("/")[0].split(":")
         if parts[-1] == str(inner):
-            return int(parts[-2])
+            return int(parts[-2]) if len(parts) > 1 else inner
     return inner
+
+
+def interpolate(text, base):
+    """${VAR}, ${VAR:-default} and ${VAR-default} from the environment, then the compose folder's .env."""
+    env = {}
+    dotenv = os.path.join(base, ".env")
+    if os.path.exists(dotenv):
+        for line in open(dotenv):
+            k, eq, v = line.strip().partition("=")
+            if eq and not k.startswith("#"):
+                env[k.strip()] = v.strip().strip("'\"")
+    env.update(os.environ)
+
+    def value(m):
+        name, op, default = m[1], m[2], m[3] or ""
+        if op == ":-" and not env.get(name):
+            return default
+        if op == "-" and name not in env:
+            return default
+        return env.get(name, "")
+
+    return re.sub(r"\$\{(\w+)(?:(:?-)([^}]*))?\}", value, text)
 
 
 def args(svc, prog):
@@ -186,7 +209,7 @@ def compose(argv):
         die(f"'compose {action}' is not supported; only up, down and exec")
     services, name = {}, None
     for f in files:
-        doc = yaml.safe_load(open(f))
+        doc = yaml.safe_load(interpolate(open(f).read(), os.path.dirname(os.path.abspath(f))))
         services.update(doc.get("services", {}))
         name = name or doc.get("name")
     base = os.path.dirname(os.path.abspath(files[0]))
@@ -331,4 +354,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError, KeyError, IndexError, TypeError, yaml.YAMLError, subprocess.CalledProcessError) as e:
+        die(f"{type(e).__name__}: {e}")
