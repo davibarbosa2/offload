@@ -204,6 +204,13 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 	}
 }
 
+// Output runs a shell command line on the machine and returns its stdout.
+func (m Machine) Output(line string) ([]byte, error) {
+	cmd := m.ssh(m.Destination(), line)
+	cmd.Stderr = os.Stderr
+	return cmd.Output()
+}
+
 // Rsync runs rsync with the shared connection as its transport.
 func (m Machine) Rsync(args ...string) *exec.Cmd {
 	base, _ := m.SSH()
