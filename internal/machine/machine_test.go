@@ -27,6 +27,7 @@ func (f *fake) SSHOptions(string, string) ([]string, error) {
 	}
 	return []string{"-o", "ProxyCommand=" + proxy}, nil
 }
+func (*fake) Accelerated(string) bool      { return false }
 func (*fake) Destination(string) string    { return "root@fake" }
 func (f *fake) Running() ([]string, error) { return f.machines, nil }
 func (*fake) Create(string, string) error  { return nil }
