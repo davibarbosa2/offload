@@ -53,3 +53,13 @@ func TestStopReleasesOnlyItsOwnPrefixedMachine(t *testing.T) {
 		t.Fatalf("released %v", b.released)
 	}
 }
+
+func TestSocketPathLengthDoesNotGrowWithTheSessionName(t *testing.T) {
+	short := machine(t, &fake{}, "a")
+	long := short
+	long.Name = strings.Repeat("agent-thread-", 20)
+
+	if len(long.base()) != len(short.base()) || long.base() == short.base() {
+		t.Fatalf("short %s, long %s", short.base(), long.base())
+	}
+}

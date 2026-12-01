@@ -8,6 +8,7 @@ package machine
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -61,7 +62,12 @@ func (m Machine) running() (ours []string, total int, err error) {
 	return ours, len(all), err
 }
 
-func (m Machine) base() string { return filepath.Join(StateDir(), m.Backend.Name()+"-"+m.Name) }
+// base is the path prefix of this machine's socket and lock. Unix socket paths are capped at
+// 104 bytes on macOS, so the name is hashed to a fixed length rather than used as is.
+func (m Machine) base() string {
+	sum := sha1.Sum([]byte(m.Backend.Name() + "\x00" + m.Name))
+	return filepath.Join(StateDir(), hex.EncodeToString(sum[:6]))
+}
 
 // SSH is the ssh command line (without destination) that goes through the shared connection.
 func (m Machine) SSH() ([]string, error) {
