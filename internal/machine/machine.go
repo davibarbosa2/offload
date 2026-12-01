@@ -6,6 +6,7 @@
 package machine
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -160,7 +161,7 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 	cmd := m.ssh(append(args, m.Destination(), sh.Quote(words))...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
-	signals := make(chan os.Signal, 1)
+	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(signals)
 	if err := cmd.Start(); err != nil {
@@ -176,8 +177,21 @@ func (m Machine) Run(env map[string]string, command []string) (int, error) {
 		}
 		return 0, err
 	case sig := <-signals:
-		kill := fmt.Sprintf("pgid=$(cat /tmp/offload-jobs/%s 2>/dev/null) && kill -TERM -- -$pgid", job)
-		_ = m.ssh(m.Destination(), kill).Run()
+		// Stop the remote command, but never hang on a dead connection: give up after a few
+		// seconds, or at once on a second signal.
+		ui.Log("stopping the command on '%s'… (again to quit now)", m.Name)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		base, _ := m.SSH()
+		line := fmt.Sprintf("pgid=$(cat /tmp/offload-jobs/%[1]s 2>/dev/null) && rm -f /tmp/offload-jobs/%[1]s && kill -TERM -- -$pgid", job)
+		kill := exec.CommandContext(ctx, base[0], append(base[1:], m.Destination(), line)...)
+		killed := make(chan struct{})
+		go func() { _ = kill.Run(); close(killed) }()
+		select {
+		case <-killed:
+		case <-signals:
+		case <-ctx.Done():
+		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		<-exited
 		return 128 + int(sig.(syscall.Signal)), nil

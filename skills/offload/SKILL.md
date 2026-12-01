@@ -27,7 +27,7 @@ offload stop                           # release the machine now
 - **Give each agent its own machine.** Set `OFFLOAD_SESSION` (or `-s NAME`) to a name unique to your thread or task, so parallel agents do not share a CPU. Without it, every call uses the machine `default`, unless the user configured `OFFLOAD_SESSION_FROM` to derive one per thread (check with `offload status`).
 - The first call starts the machine (~10–30 s) and installs dependencies. Later calls reuse both.
 - The machine is released after `OFFLOAD_IDLE` (default `20m`) with no command running, or when this computer disconnects. A released machine loses its state, and the next call starts a fresh one.
-- If you interrupt or kill `offload`, the remote command is killed too.
+- If you interrupt `offload` (Ctrl-C, SIGTERM, a tool timeout), the remote command is killed too. `kill -9` cannot be caught.
 - The remote machine has no Docker. A built-in `docker` shim serves `docker compose up|down|exec` and `docker run` for **postgres** and **redis** images, as native services on the same ports. Other images fail with a clear message. Run those locally.
 - Ignored files are not synced. Generate them inside the command: `offload run 'pnpm codegen && pnpm test'`.
 - Commands that read git history (`--changed`, `git diff`) need `--git`. Prefer computing file lists locally: `offload run pnpm vitest related --run $(git diff --name-only main...)`.
