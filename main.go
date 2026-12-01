@@ -141,10 +141,8 @@ func run(t target, pull, git bool, command []string) error {
 	pm, pmVersion := "", func() string { return "" }
 	if install != nil {
 		env["OFFLOAD_INSTALL_DIR"], env["OFFLOAD_INSTALL"], env["OFFLOAD_FINGERPRINT"] = install.Dir, install.Command, install.Fingerprint
-		for _, name := range []string{"pnpm", "bun"} {
-			if strings.HasPrefix(install.Command, name) {
-				pm, pmVersion = name, background(name, "-v")
-			}
+		if install.Tool != "" {
+			pm, pmVersion = install.Tool, background(install.Tool, "-v")
 		}
 	}
 	if ws.UsesNode() {
@@ -192,6 +190,7 @@ func run(t target, pull, git bool, command []string) error {
 	if v := pmVersion(); v != "" {
 		env["OFFLOAD_PM"] = pm + "@" + v
 	}
+	env["OFFLOAD_PM_NAME"] = pm
 
 	code, err := m.Run(env, append([]string{"bash", remote + "/.offload/bootstrap.sh"}, command...))
 	if err != nil {

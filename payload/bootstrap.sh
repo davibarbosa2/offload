@@ -47,6 +47,8 @@ if [ -n "${OFFLOAD_INSTALL:-}" ]; then
     cd "$OFFLOAD_ROOT/$OFFLOAD_INSTALL_DIR"
     if [ -n "${OFFLOAD_PM:-}" ] && [ "$(${OFFLOAD_PM%@*} -v 2>/dev/null)" != "${OFFLOAD_PM#*@}" ]; then
       npm i -g -s "$OFFLOAD_PM" >&2
+    elif [ -n "${OFFLOAD_PM_NAME:-}" ] && ! command -v "$OFFLOAD_PM_NAME" >/dev/null; then
+      npm i -g -s "$OFFLOAD_PM_NAME" >&2 # not on the laptop either: latest
     fi
     echo "offload: installing dependencies: $OFFLOAD_INSTALL" >&2
     bash -c "$OFFLOAD_INSTALL" >&2

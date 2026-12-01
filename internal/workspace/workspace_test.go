@@ -44,7 +44,7 @@ func TestMonorepoPackageInstallsFromRootLockfile(t *testing.T) {
 	ws := at(t, filepath.Join(root, "packages/web"))
 	in := ws.Install()
 
-	if ws.Subdir != "packages/web" || in.Dir != "" || in.Command != "pnpm install --frozen-lockfile" || !ws.UsesNode() {
+	if ws.Subdir != "packages/web" || in.Dir != "" || in.Command != "pnpm install --frozen-lockfile" || in.Tool != "pnpm" || !ws.UsesNode() {
 		t.Fatalf("subdir=%q install=%+v node=%v", ws.Subdir, in, ws.UsesNode())
 	}
 }
@@ -117,5 +117,14 @@ func TestIgnoredRulesFollowGit(t *testing.T) {
 	want := "- /.env\n- /.yarn/cache/\n- /log\\*1\n- /node_modules/\n"
 	if err != nil || rules != want {
 		t.Fatalf("rules = %q, %v; want %q", rules, err, want)
+	}
+}
+
+func TestBunProjectMirrorsBun(t *testing.T) {
+	root := repo(t)
+	write(t, filepath.Join(root, "bun.lock"), "{}")
+
+	if in := at(t, root).Install(); in.Tool != "bun" {
+		t.Fatalf("install=%+v", in)
 	}
 }
