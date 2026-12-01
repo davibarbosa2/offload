@@ -97,6 +97,26 @@ func (ws Workspace) Install() *Install {
 	return nil
 }
 
+// IgnoredRules returns rsync exclude rules for every path git ignores, as git decides it
+// (.gitignore with negations, .git/info/exclude, core.excludesFile). Tracked files are never in it.
+func (ws Workspace) IgnoredRules() (string, error) {
+	out, err := exec.Command("git", "-C", ws.Root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z").Output()
+	if err != nil {
+		return "", fmt.Errorf("git ls-files: %w", err)
+	}
+	var rules strings.Builder
+	for _, path := range strings.Split(string(out), "\x00") {
+		if path == "" || strings.Contains(path, "\n") {
+			continue
+		}
+		rules.WriteString("- /" + escapeWildcards.Replace(path) + "\n")
+	}
+	return rules.String(), nil
+}
+
+// rsync treats * ? [ in a pattern as wildcards; ignored paths must match literally.
+var escapeWildcards = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
 // UsesNode reports whether a package.json sits between cwd and the root.
 func (ws Workspace) UsesNode() bool {
 	for dir := filepath.Join(ws.Root, ws.Subdir); ; dir = filepath.Dir(dir) {

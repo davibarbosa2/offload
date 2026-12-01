@@ -169,11 +169,21 @@ func run(t target, pull, git bool, command []string) error {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(stage))
-	gitFilter := "--exclude=.git"
+	// Send exactly what git sees: exclude what git ignores. On the machine, .gitignore patterns
+	// still protect what it built itself (node_modules, .venv) from --delete.
+	ignored, err := ws.IgnoredRules()
+	if err != nil {
+		return err
+	}
+	excludes := filepath.Join(filepath.Dir(stage), "ignored")
+	if err := os.WriteFile(excludes, []byte(ignored), 0o600); err != nil {
+		return err
+	}
+	gitFilter := "--exclude=/.git"
 	if git {
 		gitFilter = "--filter=- /.git/**/.gitignore"
 	}
-	sync := m.Rsync("-az", "--mkpath", "--delete", "--filter=:- .gitignore", gitFilter,
+	sync := m.Rsync("-az", "--mkpath", "--delete", gitFilter, "--exclude-from="+excludes, "--filter=:-r .gitignore",
 		ws.Root+"/", stage, m.Destination()+":"+remote+"/")
 	sync.Stdout, sync.Stderr = os.Stderr, os.Stderr
 	if err := sync.Run(); err != nil {
