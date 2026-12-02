@@ -16,9 +16,13 @@ The first backend is **Google Colab**. A paid Colab plan gives you 8-vCPU / 50 G
 
 ## Install
 
+Download a binary for Linux or macOS from [Releases](https://github.com/davibarbosa2/offload/releases), or build it with Go:
+
 ```bash
 go install github.com/davibarbosa2/offload@latest
 ```
+
+offload runs on Linux and macOS. On Windows, use it inside WSL.
 
 For the Colab backend you also need:
 
