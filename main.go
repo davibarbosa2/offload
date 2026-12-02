@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,19 @@ import (
 	"github.com/davibarbosa2/offload/skills/offload"
 )
 
-var version = "dev"
+// version is set by the release build (-ldflags "-X main.version=..."); `go install ...@vX.Y.Z`
+// builds get it from the module version instead.
+var version = ""
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 var backends = map[string]func() backend.Backend{
 	"colab": func() backend.Backend { return colab.New() },
@@ -540,7 +553,7 @@ are released after a few idle minutes.`,
 	}
 	root.AddCommand(runCmd(), forwardCmd(), stopCmd(), statusCmd(), doctorCmd(), skillCmd())
 	err := fang.Execute(context.Background(), root,
-		fang.WithVersion(version),
+		fang.WithVersion(buildVersion()),
 		fang.WithErrorHandler(func(w io.Writer, styles fang.Styles, err error) {
 			var code exitCode
 			if !errors.As(err, &code) {
