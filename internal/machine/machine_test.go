@@ -1,6 +1,8 @@
 package machine
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ type fake struct {
 	machines []string
 	released []string
 	proxy    string // ProxyCommand; "false" when empty
+	create   error  // what Create returns
 }
 
 func (*fake) Name() string     { return "fake" }
@@ -27,13 +30,13 @@ func (f *fake) SSHOptions(string, string) ([]string, error) {
 	}
 	return []string{"-o", "ProxyCommand=" + proxy}, nil
 }
-func (*fake) Accelerated(string) bool      { return false }
-func (*fake) Destination(string) string    { return "root@fake" }
-func (f *fake) Running() ([]string, error) { return f.machines, nil }
-func (*fake) Create(string, string) error  { return nil }
-func (f *fake) Release(m string) error     { f.released = append(f.released, m); return nil }
-func (*fake) Status() error                { return nil }
-func (*fake) Doctor() []backend.Check      { return nil }
+func (*fake) Accelerated(string) bool       { return false }
+func (*fake) Destination(string) string     { return "root@fake" }
+func (f *fake) Running() ([]string, error)  { return f.machines, nil }
+func (f *fake) Create(string, string) error { return f.create }
+func (f *fake) Release(m string) error      { f.released = append(f.released, m); return nil }
+func (*fake) Status() error                 { return nil }
+func (*fake) Doctor() []backend.Check       { return nil }
 
 func machine(t *testing.T, b backend.Backend, name string) Machine {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -107,5 +110,24 @@ func TestExistingMachineIsNotReleasedOnAFailedConnect(t *testing.T) {
 
 	if err == nil || len(b.released) != 0 {
 		t.Fatalf("err = %v, released %v", err, b.released)
+	}
+}
+
+func TestNoCapacityBorrowsARunningOffloadMachine(t *testing.T) {
+	b := &fake{machines: []string{"offload-other"}, create: fmt.Errorf("%w: busy", backend.ErrNoCapacity)}
+
+	m, err := machine(t, b, "agent").Connect()
+
+	// The fake cannot dial, so the borrowed connect fails, but it targets the running machine.
+	if m.Name != "other" || err == nil || !strings.Contains(err.Error(), "'other'") {
+		t.Fatalf("name=%q err=%v", m.Name, err)
+	}
+}
+
+func TestNoCapacityWithNothingToBorrowFails(t *testing.T) {
+	b := &fake{create: fmt.Errorf("%w: busy", backend.ErrNoCapacity)}
+
+	if _, err := machine(t, b, "agent").Connect(); !errors.Is(err, backend.ErrNoCapacity) {
+		t.Fatalf("err = %v", err)
 	}
 }
