@@ -18,7 +18,7 @@ description: Run heavy repo commands (full test suites, typecheck, builds, integ
 offload run pnpm typecheck
 offload run 'pnpm lint && pnpm test'   # one quoted argument runs through bash
 offload run --pull pnpm format         # bring back files the command changed
-offload run --git ./script-using-git   # also send .git (regular clones only)
+offload run --git ./script-using-git   # also send git history (clones and worktrees)
 offload forward 3000 5173              # localhost:3000 here → machine; Ctrl-C closes
 offload status                         # running machines, account balance
 offload stop                           # release the machine now
@@ -30,7 +30,7 @@ offload stop                           # release the machine now
 - If you interrupt `offload` (Ctrl-C, SIGTERM, a tool timeout), the remote command is killed too. `kill -9` cannot be caught.
 - The remote machine has no Docker. A built-in `docker` shim serves `docker compose up|down|exec` and `docker run` for **postgres** and **redis** images, as native services on the same ports. Other images fail with a clear message. Run those locally.
 - Ignored files are not synced. Generate them inside the command: `offload run 'pnpm codegen && pnpm test'`.
-- Commands that read git history (`--changed`, `git diff`) need `--git`. Prefer computing file lists locally: `offload run pnpm vitest related --run $(git diff --name-only main...)`.
+- Commands that read git history (`--changed`, `git diff`) need `--git`, in clones and in git worktrees: `offload run --git pnpm vitest run --changed origin/main`. The first `--git` call on a machine sends the whole history; later calls send only what changed.
 
 ## Troubleshooting
 
