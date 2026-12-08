@@ -6,15 +6,16 @@ version of the image tag, Redis from apt, on the requested host ports, honoring 
 variables, `command` args and /docker-entrypoint-initdb.d scripts (on an empty data dir only).
 Packages install on first use and stay while the machine lives. Data lives in /dev/shm.
 
-  docker compose [-f file] [-p project] up|down [-v]|exec [-T] <svc> <cmd>
+  docker compose [-f file] [-p project] [--env-file file] up|down [-v]|exec [-T] <svc> <cmd>
   docker run -d --name N [-e K=V] [-p [ip:]h:c] [-v src:dst] [--label k=v] IMG [cmd]
   docker exec [-i] N <cmd>     runs cmd here, with the service's PGHOST/PGPORT/PGUSER
+  docker pause|unpause N     stops/resumes the service's processes (SIGSTOP/SIGCONT)
   docker rm -f N | ps -aq [--filter label=k=v] | inspect -f '{{...}}' N | logs N | info
 
 `down` without -v keeps the data (named volume), except with tmpfs; `rm -f` deletes it.
 Anything else fails with a clear message.
 """
-import fcntl, glob, json, os, re, shutil, subprocess, sys, time
+import fcntl, glob, json, os, re, shutil, signal, subprocess, sys, time
 import yaml
 
 ROOT = "/dev/shm/offload-svc"
@@ -212,6 +213,14 @@ def compose(argv):
             files.append(argv[i + 1]); i += 2
         elif a in ("-p", "--project-name"):
             project = argv[i + 1]; i += 2
+        elif a == "--env-file" or a.startswith("--env-file="):
+            # Same precedence as docker compose: the shell environment wins over the file.
+            path = a.partition("=")[2] or argv[i + 1]
+            for line in open(path):
+                k, eq, v = line.strip().partition("=")
+                if eq and k and not k.startswith("#"):
+                    os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+            i += 1 if "=" in a else 2
         else:
             rest = argv[i:]; break
     if not files:
@@ -343,6 +352,22 @@ def inspect(argv):
     print(out)
 
 
+def freeze(name, sig):
+    """docker pause/unpause: stop or resume every process of the service, like the cgroup freezer."""
+    base = re.sub(r"-\d+$", "", name)  # compose names containers <project>-<service>-1
+    data = next((d for d in (f"{ROOT}/{base}", f"{ROOT}/c-{name}") if os.path.isdir(d)), None) or die(f"No such container: {name}")
+    pidfile = next((f for f in (f"{data}/postmaster.pid", f"{data}/pid") if os.path.exists(f)), None) or die(f"{name} is not running")
+    root = int(open(pidfile).readline())
+    pids, todo = [], [root]
+    while todo:
+        pid = todo.pop()
+        pids.append(pid)
+        todo += [int(c) for c in subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()]
+    for pid in pids:
+        os.kill(pid, sig)
+    print(name)
+
+
 def main(argv):
     cmd, rest = (argv[0], argv[1:]) if argv else ("", [])
     if cmd == "compose":
@@ -363,6 +388,9 @@ def main(argv):
     elif cmd == "logs":
         svc = need(rest[-1])
         sys.stdout.write(open(f"{ROOT}/c-{rest[-1]}/server.log").read())
+    elif cmd in ("pause", "unpause"):
+        for name in rest:
+            freeze(name, signal.SIGSTOP if cmd == "pause" else signal.SIGCONT)
     elif cmd == "info":
         print("offload docker: native services (postgres/redis), not real Docker")
     else:
