@@ -103,6 +103,7 @@ offload run pnpm test
 | `--backend` | `OFFLOAD_BACKEND` | `backend` | `colab` |
 | | | `setup` | detected from the lockfile |
 | | `OFFLOAD_SHIMS` | | extra folders of executables to put first on the machine's PATH |
+| | `OFFLOAD_ENV_COMMAND` | | a command run on the laptop, from the repo root, before each `run`; each `KEY=VALUE` line it prints is set on the machine for the install and the command |
 
 Defaults for every repo go in `~/.config/offload/config.toml`, using the same variable names. Precedence is flag, then environment, then the repo's `.offload.toml`, then `config.toml`. A repo's `.offload.toml` cannot pick a GPU or TPU machine, since those bill far more; only `--vm`, `OFFLOAD_VM` or `config.toml` can:
 
@@ -112,6 +113,8 @@ OFFLOAD_SESSION_FROM = "MY_HARNESS_THREAD_ID"
 OFFLOAD_SHIMS = "~/offload-shims"
 OFFLOAD_COLAB_REGIONS = "us"
 ```
+
+`OFFLOAD_ENV_COMMAND` hands the machine credentials that only the laptop can get, such as a short-lived token for a private package registry. The values travel in a file readable only by its owner, never on a command line. A repo's `.offload.toml` cannot set it, since that would let a repo run code on your laptop.
 
 The Colab backend takes these machine types: `cpu`, `high-mem` (8 vCPU, 50 GB), `gpu:T4`, `gpu:L4`, `gpu:A100`, `tpu:v5e1`. You can combine them with `+`, as in `gpu:A100+high-mem`. `OFFLOAD_COLAB_REGIONS="us"` makes offload recreate a new VM until it lands in a matching region.
 

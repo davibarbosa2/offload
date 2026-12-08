@@ -182,6 +182,17 @@ func run(t target, pull, git bool, command []string) error {
 			env["OFFLOAD_NODE"] = strings.TrimSpace(string(out))
 		}
 	}
+	// Runs during the connect; its variables reach the machine in a file, never on a command line.
+	extraEnv := func() ([]string, error) { return nil, nil }
+	if command := os.Getenv("OFFLOAD_ENV_COMMAND"); command != "" {
+		type result struct {
+			vars []string
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() { vars, err := localEnv(command, ws.Root); done <- result{vars, err} }()
+		extraEnv = func() ([]string, error) { r := <-done; return r.vars, r.err }
+	}
 	if git {
 		if info, err := os.Stat(filepath.Join(ws.Root, ".git")); err != nil || !info.IsDir() {
 			return ui.Failf("--git needs a regular clone; %s/.git is not a folder (a worktree?)", ws.Root)
@@ -204,6 +215,16 @@ func run(t target, pull, git bool, command []string) error {
 	ignored, err := ws.IgnoredRules()
 	if err != nil {
 		return err
+	}
+	vars, err := extraEnv()
+	if err != nil {
+		return err
+	}
+	if len(vars) > 0 {
+		if err := os.WriteFile(filepath.Join(stage, "env"), []byte(strings.Join(vars, "\n")+"\n"), 0o600); err != nil {
+			return err
+		}
+		env["OFFLOAD_ENV_FILE"] = m.Backend.Workdir() + "/.offload/env" // the payload dir, below
 	}
 	excludes := filepath.Join(filepath.Dir(stage), "ignored")
 	if err := os.WriteFile(excludes, []byte(ignored), 0o600); err != nil {
@@ -284,6 +305,32 @@ func pullBack(m machine.Machine, ws workspace.Workspace, remote, localExcludes s
 		ui.Log("bringing files back failed: %v", err)
 	}
 	return nil
+}
+
+// localEnv runs $OFFLOAD_ENV_COMMAND on the laptop, from the workspace root, and returns the
+// KEY=VALUE lines it prints, for the machine's environment. It is how short-lived credentials
+// that only the laptop can get (registry tokens, say) reach the machine. Blank and # lines are
+// skipped. A repo's .offload.toml cannot set it: that would run the repo's code on the laptop.
+func localEnv(command, dir string) ([]string, error) {
+	cmd := exec.Command("bash", "-c", command)
+	cmd.Dir, cmd.Stderr = dir, os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, ui.Failf("OFFLOAD_ENV_COMMAND failed: %v", err)
+	}
+	var vars []string
+	for i, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if key, _, ok := strings.Cut(line, "="); !ok || key == "" || strings.ContainsAny(key, " \t") {
+			// Not quoting the line: it may hold a secret.
+			return nil, ui.Failf("OFFLOAD_ENV_COMMAND output line %d is not KEY=VALUE", i+1)
+		}
+		vars = append(vars, line)
+	}
+	return vars, nil
 }
 
 // background starts a command and returns a func that waits for its trimmed stdout ("" on error).
