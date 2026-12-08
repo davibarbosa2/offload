@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on the machine before every command. offload syncs it to <workdir>/.offload/ and calls
 #   env OFFLOAD_JOB=... OFFLOAD_ROOT=... OFFLOAD_PAYLOAD=... [OFFLOAD_SUBDIR OFFLOAD_NODE OFFLOAD_PM OFFLOAD_GIT
-#       OFFLOAD_INSTALL_DIR OFFLOAD_INSTALL OFFLOAD_FINGERPRINT] bash bootstrap.sh CMD...
+#       OFFLOAD_INSTALL_DIR OFFLOAD_INSTALL OFFLOAD_FINGERPRINT OFFLOAD_ENV_FILE] bash bootstrap.sh CMD...
 # Setup output goes to stderr, so stdout carries only the command's own output.
 set -euo pipefail
 # A failure before the command is offload's (setup), not the command's: exit 125, not the
@@ -10,6 +10,11 @@ trap 'echo "offload: setup failed (exit $?)" >&2; exit 125' ERR
 
 # The process group, so offload can stop the command if it is interrupted on the laptop.
 mkdir -p /tmp/offload-jobs && ps -o pgid= $$ | tr -d ' ' >"/tmp/offload-jobs/$OFFLOAD_JOB"
+
+# Variables from $OFFLOAD_ENV_COMMAND on the laptop, one KEY=VALUE per line. Passed through `env`,
+# since a key such as npm_config_//host/:_authToken is not a valid shell name for `export`.
+extra=()
+[ -z "${OFFLOAD_ENV_FILE:-}" ] || mapfile -t extra <"$OFFLOAD_ENV_FILE"
 
 # Setup runs one at a time per machine: parallel calls would install into the same folders.
 exec 8>/tmp/offload-setup.lock
@@ -50,7 +55,7 @@ if [ -n "${OFFLOAD_INSTALL:-}" ]; then
       npm i -g -s "$OFFLOAD_PM_NAME" >&2 # not on the laptop either: latest
     fi
     echo "offload: installing dependencies: $OFFLOAD_INSTALL" >&2
-    bash -c "$OFFLOAD_INSTALL" >&2
+    env -- "${extra[@]}" bash -c "$OFFLOAD_INSTALL" >&2
     mkdir -p "${state%/*}" && echo "$want" >"$state"
   fi
   venv=$OFFLOAD_ROOT/$OFFLOAD_INSTALL_DIR/.venv/bin
@@ -60,4 +65,4 @@ fi
 exec 8>&- # release the setup lock; the command must not hold it
 trap - ERR
 cd "$OFFLOAD_ROOT/${OFFLOAD_SUBDIR:-}"
-exec "$@"
+exec env -- "${extra[@]}" "$@"
