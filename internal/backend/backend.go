@@ -6,6 +6,12 @@
 // release the machine when that connection closes, so idle machines never keep billing.
 package backend
 
+import "errors"
+
+// ErrNoCapacity marks a Create that failed because the provider has no machine to hand out right
+// now. offload then borrows one of its running machines, as it does when every slot is taken.
+var ErrNoCapacity = errors.New("no capacity")
+
 type Check struct {
 	Passed     bool
 	Label, Fix string
@@ -25,7 +31,8 @@ type Backend interface {
 	Destination(machine string) string
 	// Running lists this account's running machines.
 	Running() ([]string, error)
-	// Create starts a machine. spec is the backend's own machine type syntax.
+	// Create starts a machine. spec is the backend's own machine type syntax. A failure for lack
+	// of capacity wraps ErrNoCapacity.
 	Create(machine, spec string) error
 	// Release stops a machine that has no open connection.
 	Release(machine string) error

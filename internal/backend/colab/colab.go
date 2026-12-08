@@ -6,6 +6,7 @@
 package colab
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,6 +112,9 @@ func (c *Colab) Create(machine, spec string) error {
 		out, err := exec.Command("colab", append([]string{"new", "-s", machine}, flags...)...).CombinedOutput()
 		done()
 		if err != nil {
+			if strings.Contains(string(out), "HTTP 503") {
+				return fmt.Errorf("Colab has no VM to give right now (HTTP 503) for '%s': %w", machine, backend.ErrNoCapacity)
+			}
 			return ui.Failf("could not start Colab VM '%s':\n%s", machine, strings.TrimSpace(string(out)))
 		}
 		s, err := sessions()

@@ -134,17 +134,17 @@ func (m Machine) Connect() (Machine, error) {
 			if len(running) == 0 {
 				return m, ui.Failf("all %d %s machines are running and none is offload's; stop one first", limit, m.Backend.Name())
 			}
-			sort.Strings(running)
-			other := running[0]
-			if slices.Contains(running, "default") {
-				other = "default"
-			}
-			ui.Log("all %d %s machines are running; using offload's '%s'", limit, m.Backend.Name(), other)
 			unlock()
-			m.Name = other
-			return m.Connect()
+			return m.borrow(running, fmt.Sprintf("all %d %s machines are running", limit, m.Backend.Name()))
 		}
 		if err := m.Backend.Create(m.id(), m.Spec); err != nil {
+			if errors.Is(err, backend.ErrNoCapacity) {
+				if len(running) > 0 {
+					unlock()
+					return m.borrow(running, err.Error())
+				}
+				return m, fmt.Errorf("%w; try again in a few minutes", err)
+			}
 			return m, err
 		}
 		created = true
@@ -159,6 +159,19 @@ func (m Machine) Connect() (Machine, error) {
 		return m, ui.Failf("could not connect to '%s' (%s)", m.Name, m.Backend.Name())
 	}
 	return m, nil
+}
+
+// borrow connects to one of offload's running machines instead of starting this one. Commands
+// there share its CPU, so they run slower, but they run.
+func (m Machine) borrow(running []string, why string) (Machine, error) {
+	sort.Strings(running)
+	other := running[0]
+	if slices.Contains(running, "default") {
+		other = "default"
+	}
+	ui.Log("%s; using offload's '%s'", why, other)
+	m.Name = other
+	return m.Connect()
 }
 
 // Run runs a command line on the machine with stdio attached and returns its exit code. If offload
