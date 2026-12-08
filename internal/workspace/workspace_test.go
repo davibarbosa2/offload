@@ -146,3 +146,25 @@ func TestListIgnoredHonorsNegationsWithoutAGitDir(t *testing.T) {
 		t.Fatal("left a .git behind")
 	}
 }
+
+func TestGitDirsOfAWorktreePointToTheSharedRepository(t *testing.T) {
+	root := repo(t)
+	for _, args := range [][]string{
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", filepath.Join(root, "wt")},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	root, _ = filepath.EvalSymlinks(root)
+
+	own, shared, err := at(t, filepath.Join(root, "wt")).GitDirs()
+	if err != nil || shared != filepath.Join(root, ".git") || own != filepath.Join(root, ".git/worktrees/wt") {
+		t.Fatalf("own=%q shared=%q err=%v", own, shared, err)
+	}
+	own, shared, _ = at(t, root).GitDirs()
+	if own != shared {
+		t.Fatalf("clone: own=%q shared=%q", own, shared)
+	}
+}

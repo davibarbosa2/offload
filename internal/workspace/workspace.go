@@ -99,6 +99,22 @@ func (ws Workspace) Install() *Install {
 	return nil
 }
 
+// GitDirs returns the work tree's own git directory and the repository's shared one, as
+// absolute paths. They are the same in a regular clone and differ in a linked worktree
+// (`git worktree add`), where HEAD and the index are the worktree's own and everything else
+// (objects, refs, config) is shared.
+func (ws Workspace) GitDirs() (own, common string, err error) {
+	out, err := exec.Command("git", "-C", ws.Root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("git rev-parse: %w", err)
+	}
+	dirs := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(dirs) != 2 {
+		return "", "", fmt.Errorf("git rev-parse printed %q", out)
+	}
+	return dirs[0], dirs[1], nil
+}
+
 // IgnoredRules returns rsync exclude rules for every path git ignores, as git decides it
 // (.gitignore with negations, .git/info/exclude, core.excludesFile). Tracked files are never in it.
 func (ws Workspace) IgnoredRules() (string, error) {

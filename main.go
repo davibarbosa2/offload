@@ -146,7 +146,7 @@ One quoted argument runs through bash.`,
 	cmd.Flags().SetInterspersed(false) // everything after COMMAND belongs to COMMAND
 	t.register(cmd)
 	cmd.Flags().BoolVar(&pull, "pull", false, "bring back files the command changed (formatters, --fix, snapshots)")
-	cmd.Flags().BoolVar(&git, "git", false, "also send .git, for commands that read git history (regular clones only)")
+	cmd.Flags().BoolVar(&git, "git", false, "also send git history, for commands that read it (regular clones and git worktrees)")
 	return cmd
 }
 
@@ -193,12 +193,19 @@ func run(t target, pull, git bool, command []string) error {
 		go func() { vars, err := localEnv(command, ws.Root); done <- result{vars, err} }()
 		extraEnv = func() ([]string, error) { r := <-done; return r.vars, r.err }
 	}
+	// In a linked worktree .git is a file pointing elsewhere, so the shared git directory is sent
+	// as .git instead, with the worktree's own HEAD and index on top.
+	var gitOwn, gitShared string
 	if git {
-		if info, err := os.Stat(filepath.Join(ws.Root, ".git")); err != nil || !info.IsDir() {
-			return ui.Failf("--git needs a regular clone; %s/.git is not a folder (a worktree?)", ws.Root)
+		if gitOwn, gitShared, err = ws.GitDirs(); err != nil {
+			return err
+		}
+		if gitOwn == gitShared && gitOwn != filepath.Join(ws.Root, ".git") {
+			return ui.Failf("--git works in regular clones and git worktrees; %s keeps its git directory elsewhere (a submodule?)", ws.Root)
 		}
 		env["OFFLOAD_GIT"] = "1"
 	}
+	worktree := git && gitOwn != gitShared
 
 	if m, err = m.Connect(); err != nil {
 		return err
@@ -231,7 +238,7 @@ func run(t target, pull, git bool, command []string) error {
 		return err
 	}
 	gitFilter := "--exclude=/.git"
-	if git {
+	if git && !worktree {
 		gitFilter = "--filter=- /.git/**/.gitignore"
 	}
 	// The payload lives beside the workspaces, not inside one, so a repo's own .offload/ can
@@ -245,7 +252,26 @@ func run(t target, pull, git bool, command []string) error {
 	sync := m.Rsync("-az", "--mkpath", "--delete", gitFilter, "--exclude-from="+excludes, "--filter=:-r .gitignore",
 		ws.Root+"/", m.Destination()+":"+remote+"/")
 	sync.Stdout, sync.Stderr = os.Stderr, os.Stderr
-	if err := errors.Join(sync.Run(), <-payloadDone); err != nil {
+	gitDone := make(chan error, 1)
+	go func() {
+		if !worktree {
+			gitDone <- nil
+			return
+		}
+		// Objects and refs are compressed or tiny, so no -z. Excluded paths survive --delete, so the
+		// worktree's HEAD and index can follow. Stale *.lock files would block git on the machine.
+		dest := m.Destination() + ":" + remote + "/.git/"
+		shared := m.Rsync("-a", "--mkpath", "--delete", "--exclude=/worktrees/", "--exclude=/HEAD", "--exclude=/index",
+			"--exclude=*.lock", gitShared+"/", dest)
+		own := m.Rsync("-a", "--ignore-missing-args", gitOwn+"/HEAD", gitOwn+"/index", dest)
+		shared.Stderr, own.Stderr = os.Stderr, os.Stderr
+		err := shared.Run()
+		if err == nil {
+			err = own.Run()
+		}
+		gitDone <- err
+	}()
+	if err := errors.Join(sync.Run(), <-payloadDone, <-gitDone); err != nil {
 		return ui.Failf("sync to the machine failed; run `offload doctor` (rsync >= 3.2.3 is required)")
 	}
 	if v := pmVersion(); v != "" {
