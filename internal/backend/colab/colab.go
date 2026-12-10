@@ -78,7 +78,8 @@ func (*Colab) SSHOptions(machine, spec string) ([]string, error) {
 	return []string{"-o", "ProxyCommand=" + sh.Quote(proxy)}, nil
 }
 
-var sessionLine = regexp.MustCompile(`(?m)^\[([^\]]+)\] m-[a-z]+-([a-z]+\d)`)
+// The endpoint ends in -<region><zone>-<id>: m-hm-use1c0-…, gpu-l4-s-ass1a0-…, tpu-v5e1-s-r-usw4a0-…
+var sessionLine = regexp.MustCompile(`(?m)^\[([^\]]+)\] \S*?-([a-z]+\d)[a-z]\d-[a-z0-9]+ `)
 
 // sessions maps each running VM to its region (e.g. `use4`).
 func sessions() (map[string]string, error) {
@@ -86,11 +87,15 @@ func sessions() (map[string]string, error) {
 	if err != nil {
 		return nil, ui.Failf("`colab sessions` failed; run `offload doctor`\n%s", strings.TrimSpace(string(out)))
 	}
+	return parseSessions(string(out)), nil
+}
+
+func parseSessions(out string) map[string]string {
 	found := map[string]string{}
-	for _, m := range sessionLine.FindAllStringSubmatch(string(out), -1) {
+	for _, m := range sessionLine.FindAllStringSubmatch(out, -1) {
 		found[m[1]] = m[2]
 	}
-	return found, nil
+	return found
 }
 
 func (*Colab) Running() ([]string, error) {
